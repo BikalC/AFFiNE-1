@@ -1,7 +1,6 @@
 //! The editors of `Doc Info`: the field of a `text` or `number` value, the calendar of a `date`
 //! value, and the type list of `+ Add property`.
 
-use affine_client::domain::PropertyKind;
 use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
@@ -23,7 +22,7 @@ use crate::state::{ADDABLE_PROPERTY_KINDS, CLOUD_FIELD_TEXT_SIZE, MobileAppState
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
-    doc_info_properties::{BORDER, DOC_INFO_PROPERTY_PREFIX, property_icon, property_name},
+    doc_info_properties::{BORDER, DOC_INFO_PROPERTY_PREFIX, property_name, property_wire_icon},
     doc_info_sheet::{info_row, info_row_frame},
     field_text::{FieldText, LineText, field_text},
     row_dir,
@@ -70,9 +69,8 @@ pub(crate) const DOC_INFO_DATE_PREV: &str = "mobile.sheet.doc_info.date.prev_btn
 pub(crate) const DOC_INFO_DATE_NEXT: &str = "mobile.sheet.doc_info.date.next_btn";
 pub(crate) const DOC_INFO_DATE_MONTH: &str = "mobile.sheet.doc_info.date.month";
 
-/// Accessibility ID of the row of the type list that adds a property of `kind`.
-pub(crate) fn doc_info_add_kind_id(kind: PropertyKind) -> String {
-    let wire = crate::state::property_kind_wire(kind).unwrap_or("text");
+/// Accessibility ID of the row of the type list that adds a property of wire type `wire`.
+pub(crate) fn doc_info_add_kind_id(wire: &str) -> String {
     format!("{DOC_INFO_ADD_PROPERTY}.{wire}")
 }
 
@@ -81,14 +79,26 @@ pub(crate) fn doc_info_day_id(date: &str) -> String {
     format!("mobile.sheet.doc_info.date.day.{date}")
 }
 
-/// Name of the property type `kind`.
-pub(crate) fn property_kind_name(kind: PropertyKind, locale: Locale) -> &'static str {
-    match kind {
-        PropertyKind::Number => Key::MobileShellPropertyNumber.t(locale),
-        PropertyKind::Checkbox => Key::MobileShellPropertyCheckbox.t(locale),
-        PropertyKind::Date => Key::MobileShellPropertyDate.t(locale),
-        PropertyKind::Text | PropertyKind::Other => Key::MobileShellPropertyText.t(locale),
-    }
+/// Localized name of a `0.27.5` workspace property wire type (`WorkspacePropertyTypes`).
+pub(crate) fn property_wire_name(wire: &str, locale: Locale) -> &'static str {
+    let key = match wire {
+        "tags" => Key::SettingsWorkspacePropertyKindsTags,
+        "text" => Key::SettingsWorkspacePropertyKindsText,
+        "number" => Key::SettingsWorkspacePropertyKindsNumber,
+        "checkbox" => Key::SettingsWorkspacePropertyKindsCheckbox,
+        "date" => Key::SettingsWorkspacePropertyKindsDate,
+        "createdBy" => Key::SettingsWorkspacePropertyKindsCreatedBy,
+        "updatedBy" => Key::SettingsWorkspacePropertyKindsLastEditedBy,
+        "updatedAt" => Key::SettingsWorkspacePropertyKindsUpdated,
+        "createdAt" => Key::SettingsWorkspacePropertyKindsCreated,
+        "docPrimaryMode" => Key::SettingsWorkspacePropertyKindsDocMode,
+        "journal" => Key::SettingsWorkspacePropertyKindsJournal,
+        "edgelessTheme" => Key::SettingsWorkspacePropertyKindsEdgelessTheme,
+        "pageWidth" => Key::SettingsWorkspacePropertyKindsPageWidth,
+        "template" => Key::SettingsWorkspacePropertyKindsTemplate,
+        _ => Key::MobileShellPropertyText,
+    };
+    key.t(locale)
 }
 
 fn icon(def: IconDef, size: f32, color: ui::Hsla) -> ui::Svg {
@@ -152,13 +162,19 @@ pub(super) fn render_add_property(
     if !open {
         return rows;
     }
-    for kind in ADDABLE_PROPERTY_KINDS {
+    for wire in ADDABLE_PROPERTY_KINDS {
+        let added = state.is_property_kind_added(wire);
+        let trailing = if added {
+            Key::SettingsWorkspaceAdded.t(locale).to_string()
+        } else {
+            String::new()
+        };
         let mut row = info_row(
-            doc_info_add_kind_id(kind),
+            doc_info_add_kind_id(wire),
             (
-                property_icon(kind),
-                property_kind_name(kind, locale),
-                String::new(),
+                property_wire_icon(wire),
+                property_wire_name(wire, locale),
+                trailing,
             ),
             false,
             palette,
@@ -167,12 +183,13 @@ pub(super) fn render_add_property(
             Some(a11y_bounds),
         )
         .ps(px(28.0), dir)
+        .when(added, |row| row.opacity(0.5))
         .border_t(px(BORDER))
         .border_color(palette.border);
-        if accepts_input {
+        if accepts_input && !added {
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
-                this.create_doc_property_action(kind, t);
+                this.create_doc_property_kind_action(wire, t);
                 cx.notify();
             }));
         }

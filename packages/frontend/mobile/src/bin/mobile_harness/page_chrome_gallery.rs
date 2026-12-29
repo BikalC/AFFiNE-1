@@ -100,6 +100,7 @@ fn doc_info(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Res
             id: id.into(),
             name: name.into(),
             kind,
+            property_type: String::new(),
             show: show.into(),
             values: value
                 .map(|v| [("doc-arch".to_string(), v.to_string())].into())

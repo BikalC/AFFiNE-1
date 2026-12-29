@@ -185,7 +185,11 @@ mod tests {
             collections: ws.collections.clone(),
             collection_rules: ws.collection_rules.clone(),
             page_widths: ws.doc_page_widths.clone(),
+            edgeless_themes: ws.doc_edgeless_themes.clone(),
+            creators: ws.doc_creators.clone(),
+            updaters: ws.doc_updaters.clone(),
             doc_properties: ws.doc_properties.clone(),
+            tags_property_deleted: ws.tags_property_deleted,
             templates: ws.template_docs.clone(),
         };
         targets.collections.push(MobileCollection {

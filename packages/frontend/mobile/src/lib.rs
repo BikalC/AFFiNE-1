@@ -17,6 +17,7 @@ mod cloud_source;
 mod collab_actions;
 pub mod contributions;
 mod database_cell_actions;
+mod doc_info_builtin_actions;
 mod doc_summary;
 pub use contributions::ShellServerFeatures;
 pub use contributions::{

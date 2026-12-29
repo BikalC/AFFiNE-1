@@ -121,6 +121,32 @@ impl WorkspaceSession {
         )
     }
 
+    /// Set the document's edgeless color theme and queue the table update for sync and storage.
+    pub fn set_doc_edgeless_theme(
+        &mut self,
+        doc_id: &str,
+        theme: &str,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        self.set_doc_property(
+            doc_id,
+            "edgelessColorTheme",
+            Some(Value::from(theme)),
+            now_ms,
+        )
+    }
+
+    /// Set whether the document is marked as a template and queue the table update for sync and
+    /// storage.
+    pub fn set_doc_is_template(
+        &mut self,
+        doc_id: &str,
+        is_template: bool,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        self.set_doc_property(doc_id, "isTemplate", Some(Value::from(is_template)), now_ms)
+    }
+
     fn set_doc_property(
         &mut self,
         doc_id: &str,

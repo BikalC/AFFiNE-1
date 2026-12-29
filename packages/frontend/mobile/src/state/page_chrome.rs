@@ -255,10 +255,13 @@ impl MobileAppState {
         let mut hidden = 0;
         let definition = self.doc_property_definition_open().map(|(id, _)| id);
         for property in &self.active_workspace().doc_properties {
+            if property.id == "tags" {
+                continue;
+            }
             let value = property.values.get(doc_id).map_or("", String::as_str);
             let hides = match property.show.as_str() {
                 "always-hide" => true,
-                "hide-when-empty" => value.is_empty(),
+                "hide-when-empty" => !self.is_doc_property_populated(doc_id, property, value),
                 _ => false,
             };
             hidden += usize::from(hides);
@@ -536,6 +539,7 @@ mod tests {
             id: id.into(),
             name: String::new(),
             kind,
+            property_type: String::new(),
             show: show.into(),
             values: value
                 .map(|v| [("doc-arch".to_string(), v.to_string())].into())

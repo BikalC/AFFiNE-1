@@ -259,8 +259,7 @@ impl Panel<'_> {
                                 builtin.id,
                                 builtin.label,
                                 property_type_icon(builtin.kind),
-                                matches!(builtin.kind, "template" | "updatedBy")
-                                    && builtin.definition.is_some(),
+                                builtin.definition.is_some() && builtin.id != "tags",
                             );
                             property_row(
                                 name,
@@ -289,8 +288,7 @@ impl Panel<'_> {
                             builtin.id,
                             builtin.label,
                             property_type_icon(builtin.kind),
-                            matches!(builtin.kind, "template" | "updatedBy")
-                                && builtin.definition.is_some(),
+                            builtin.definition.is_some() && builtin.id != "tags",
                         ))
                     });
                     RenderedRow::Metadata(builtin, name)

@@ -100,17 +100,31 @@ fn collection_facts<'a>(d: &'a MobileDocRecord, ws: &'a WorkspaceData) -> DocFac
     }
 }
 
-/// A workspace property of a type that the shell shows (`text`, `number`, `checkbox`, or
-/// `date`), with the value of each document that has one.
+/// A workspace property of a supported `0.27.5` type (`ADDABLE_PROPERTY_KINDS`), with the value
+/// of each document that has one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MobileDocProperty {
     pub id: String,
     /// The stored name, empty when the property has none.
     pub name: String,
     pub kind: PropertyKind,
+    /// The `0.27.5` wire type (e.g. `"text"`, `"createdBy"`, `"tags"`). When empty, falls back
+    /// to `kind`.
+    pub property_type: String,
     /// `always-show`, `always-hide`, or `hide-when-empty`.
     pub show: String,
     pub values: BTreeMap<String, String>,
+}
+
+impl MobileDocProperty {
+    /// The wire property type of this definition.
+    pub fn wire_type(&self) -> &str {
+        if !self.property_type.is_empty() {
+            self.property_type.as_str()
+        } else {
+            super::property_kind_wire(self.kind).unwrap_or("")
+        }
+    }
 }
 
 /// The tags, collections, page widths, and properties that a store projects into a workspace.
@@ -120,7 +134,11 @@ pub(crate) struct NavigationTargets {
     pub(crate) collections: Vec<MobileCollection>,
     pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     pub(crate) page_widths: BTreeMap<String, String>,
+    pub(crate) edgeless_themes: BTreeMap<String, String>,
+    pub(crate) creators: BTreeMap<String, String>,
+    pub(crate) updaters: BTreeMap<String, String>,
     pub(crate) doc_properties: Vec<MobileDocProperty>,
+    pub(crate) tags_property_deleted: bool,
     pub(crate) templates: BTreeSet<String>,
 }
 
@@ -183,11 +201,16 @@ pub struct WorkspaceData {
     pub(crate) docs: Vec<MobileDocRecord>,
     pub collections: Vec<MobileCollection>,
     pub(crate) doc_page_widths: BTreeMap<String, String>,
+    pub(crate) doc_edgeless_themes: BTreeMap<String, String>,
+    pub(crate) doc_creators: BTreeMap<String, String>,
+    pub(crate) doc_updaters: BTreeMap<String, String>,
     pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     pub tags: Vec<(String, String)>,
     pub tag_colors: BTreeMap<String, String>,
     /// Properties in the order of their `index`, shown in `Doc Info`.
     pub doc_properties: Vec<MobileDocProperty>,
+    /// Whether the built-in singleton `tags` property was explicitly deleted in this workspace.
+    pub(crate) tags_property_deleted: bool,
     /// Documents that `isTemplate` marks as templates.
     pub(crate) template_docs: BTreeSet<String>,
     pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
@@ -251,9 +274,13 @@ impl WorkspaceData {
             collections: Vec::new(),
             collection_rules: BTreeMap::new(),
             doc_page_widths: BTreeMap::new(),
+            doc_edgeless_themes: BTreeMap::new(),
+            doc_creators: BTreeMap::new(),
+            doc_updaters: BTreeMap::new(),
             tags: Vec::new(),
             tag_colors: BTreeMap::new(),
             doc_properties: Vec::new(),
+            tags_property_deleted: false,
             template_docs: BTreeSet::new(),
             favorite_records: None,
             navigation_revision: 0,
@@ -325,7 +352,11 @@ impl WorkspaceData {
             || self.collections != targets.collections
             || self.collection_rules != targets.collection_rules
             || self.doc_page_widths != targets.page_widths
+            || self.doc_edgeless_themes != targets.edgeless_themes
+            || self.doc_creators != targets.creators
+            || self.doc_updaters != targets.updaters
             || self.doc_properties != targets.doc_properties
+            || self.tags_property_deleted != targets.tags_property_deleted
             || self.template_docs != targets.templates
         {
             self.tags = targets.tags;
@@ -333,7 +364,11 @@ impl WorkspaceData {
             self.collections = targets.collections;
             self.collection_rules = targets.collection_rules;
             self.doc_page_widths = targets.page_widths;
+            self.doc_edgeless_themes = targets.edgeless_themes;
+            self.doc_creators = targets.creators;
+            self.doc_updaters = targets.updaters;
             self.doc_properties = targets.doc_properties;
+            self.tags_property_deleted = targets.tags_property_deleted;
             self.template_docs = targets.templates;
             self.navigation_revision = next_revision();
         }

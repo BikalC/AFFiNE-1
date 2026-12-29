@@ -149,3 +149,84 @@ async fn added_properties_and_their_text_number_and_date_values_persist_across_r
     reopened.close().await;
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+#[tokio::test]
+async fn doc_info_add_property_persists_all_14_kinds_and_guards_tags_singleton() {
+    let base_dir = std::env::temp_dir().join(format!(
+        "affine-mobile-doc-info-all14-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let store = SqliteWorkspaceStore::open(&base_dir, "workspace", "local", WS_ID)
+        .await
+        .expect("open sqlite store");
+    let mut bridge = MobileWorkspaceBridge::new(load(&store, 9831, 1_000).await);
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    bridge.sync_into_state(&mut state, 1_010);
+
+    // Built-in singleton `tags` cannot be duplicated while active.
+    assert!(
+        !bridge
+            .create_doc_property_by_wire(&mut state, WS_ID, "tags", "Tags", 1_020)
+            .expect("tags singleton"),
+        "active singleton tags must reject duplicate creation"
+    );
+
+    let non_singleton_kinds = [
+        ("text", "Text"),
+        ("number", "Number"),
+        ("checkbox", "Checkbox"),
+        ("date", "Date"),
+        ("createdBy", "Created by"),
+        ("updatedBy", "Last edited by"),
+        ("updatedAt", "Updated"),
+        ("createdAt", "Created"),
+        ("docPrimaryMode", "Doc mode"),
+        ("journal", "Journal"),
+        ("edgelessTheme", "Edgeless theme"),
+        ("pageWidth", "Page width"),
+        ("template", "Template"),
+    ];
+    for (step, (wire, name)) in non_singleton_kinds.iter().enumerate() {
+        let now = 1_030 + step as i64;
+        assert!(
+            bridge
+                .create_doc_property_by_wire(&mut state, WS_ID, wire, name, now)
+                .expect("create property"),
+            "failed to create {wire}"
+        );
+    }
+
+    bridge
+        .flush_session_mutations(&state, &store, 1_200)
+        .await
+        .expect("flush session mutations");
+    store.checkpoint().await.expect("checkpoint");
+    store.close().await;
+
+    let reopened = SqliteWorkspaceStore::open(&base_dir, "workspace", "local", WS_ID)
+        .await
+        .expect("reopen sqlite store");
+    let mut bridge = MobileWorkspaceBridge::new(load(&reopened, 9832, 2_000).await);
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    bridge.sync_into_state(&mut state, 2_010);
+
+    let projected_wires: Vec<String> = state
+        .active_workspace()
+        .doc_properties
+        .iter()
+        .map(|property| property.wire_type().to_owned())
+        .collect();
+    let expected_wires: Vec<String> = non_singleton_kinds
+        .iter()
+        .rev()
+        .map(|(wire, _)| (*wire).to_owned())
+        .collect();
+    assert_eq!(
+        projected_wires, expected_wires,
+        "all 13 non-singleton property kinds must survive SQLite flush + projection without type loss"
+    );
+
+    reopened.close().await;
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

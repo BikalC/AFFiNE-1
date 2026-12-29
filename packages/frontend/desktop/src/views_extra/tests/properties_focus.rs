@@ -273,16 +273,22 @@ fn custom_property_creation_and_ime_value_edit_work_in_both_properties_views() {
         let (prefix, app) = properties(dialog);
         let custom = |id: &str| format!("{prefix}.custom.{id}");
         app.click(&custom("add"));
-        app.click(&custom("create.name"));
-        app.input(|input| input.replace_text_in_range(None, "Summary"));
         app.click(&custom("create.text"));
         let id = app.update(|shell, _, _| {
             let rows = shell.state.store.custom_property_rows(DOC);
             let (row, value) = rows.first().expect("new property");
-            assert_eq!(row.name.as_deref(), Some("Summary"));
+            assert_eq!(row.name.as_deref(), Some("Text"));
             assert_eq!(row.property_type, "text");
             assert!(value.is_empty());
             row.id.clone()
+        });
+        app.click(&custom(&format!("{id}.edit.name")));
+        app.input(|input| input.replace_text_in_range(Some(0..4), "Summary"));
+        app.key("enter");
+        app.key("escape");
+        app.update(|shell, _, _| {
+            let rows = shell.state.store.custom_property_rows(DOC);
+            assert_eq!(rows[0].0.name.as_deref(), Some("Summary"));
         });
         let value = custom(&format!("{id}.value"));
         app.click(&value);
@@ -549,12 +555,18 @@ fn short_add_property_menu_reveals_the_last_hidden_item_by_tab_and_wheel() {
             app.scroll(first.x + 20.0, first.y + 10.0, -900.0);
         } else {
             for entry in [
-                "create.name",
                 "create.text",
                 "create.number",
                 "create.checkbox",
                 "create.date",
+                "create.createdBy",
                 "create.updatedBy",
+                "create.updatedAt",
+                "create.createdAt",
+                "create.docPrimaryMode",
+                "create.journal",
+                "create.edgelessTheme",
+                "create.pageWidth",
                 "create.template",
             ] {
                 app.key("tab");

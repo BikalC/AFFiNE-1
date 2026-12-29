@@ -60,7 +60,7 @@ mod touch_strokes;
 mod workspace_avatar;
 mod workspace_selector;
 
-pub(crate) use doc_info_editors::property_kind_name;
+pub(crate) use doc_info_editors::property_wire_name;
 pub(crate) use doc_info_sheet::{
     DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label, doc_info_outgoing_id,
     doc_info_tag_id, doc_info_times,

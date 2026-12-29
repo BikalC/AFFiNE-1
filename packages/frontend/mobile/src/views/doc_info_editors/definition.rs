@@ -14,12 +14,12 @@ use super::{
     DOC_INFO_DEFINITION_DELETE_MESSAGE, DOC_INFO_DEFINITION_NAME, DOC_INFO_DEFINITION_PREFIX,
     DOC_INFO_DEFINITION_TYPE, DOC_INFO_PROPERTY_DONE, DOC_INFO_PROPERTY_FIELD,
     DOC_INFO_PROPERTY_PREFIX, DOC_INFO_VISIBILITY, MobileFlexExt, MobilePalette, MobileShellView,
-    ROW_H, doc_info_add_kind_id, icon, info_row, info_row_frame, property_icon, property_kind_name,
-    property_name, render_property_field_row,
+    ROW_H, doc_info_add_kind_id, icon, info_row, info_row_frame, property_name, property_wire_icon,
+    property_wire_name, render_property_field_row,
 };
 use crate::state::{
     ADDABLE_PROPERTY_KINDS, MobileAppState, MobileDocProperty, PropertyDefinitionChange,
-    PropertyEdit,
+    PropertyEdit, property_kind_renameable, property_wire_interactive,
 };
 
 pub(crate) struct DefinitionItem {
@@ -48,7 +48,9 @@ pub(crate) fn property_definition_items(
     let locale = state.locale();
     let writable = state.can_create_workspace_property();
     let name = property_name(property, locale);
-    let kind_icon = property_icon(property.kind);
+    let wire = property.wire_type();
+    let kind_icon = property_wire_icon(wire);
+    let renameable = property_kind_renameable(wire);
     let action = |id, icon, label: String| DefinitionItem {
         id,
         label,
@@ -78,11 +80,11 @@ pub(crate) fn property_definition_items(
     }
     let mut items = vec![
         DefinitionItem {
-            control: writable.then_some(true),
+            control: (writable && renameable).then_some(true),
             ..action(DOC_INFO_DEFINITION_NAME, icons::EDIT, name)
         },
         DefinitionItem {
-            detail: property_kind_name(property.kind, locale).into(),
+            detail: property_wire_name(wire, locale).into(),
             control: None,
             ..action(
                 DOC_INFO_DEFINITION_TYPE,
@@ -198,7 +200,11 @@ pub(in crate::views) fn render_property_definition(
                     .set(Some((*top, *top + ROW_H)));
                 render_property_field_row(
                     state,
-                    (id.into(), property_icon(property.kind), &item.label),
+                    (
+                        id.into(),
+                        property_wire_icon(property.wire_type()),
+                        &item.label,
+                    ),
                     published,
                     text_focus,
                     palette,
@@ -332,11 +338,11 @@ impl MobileShellView {
             }
             _ => {}
         }
-        if let Some(kind) = ADDABLE_PROPERTY_KINDS
+        if let Some(wire) = ADDABLE_PROPERTY_KINDS
             .into_iter()
-            .find(|kind| doc_info_add_kind_id(*kind) == node_id)
+            .find(|wire| doc_info_add_kind_id(wire) == node_id)
         {
-            return self.create_doc_property_action(kind, now_ms);
+            return self.create_doc_property_kind_action(wire, now_ms);
         }
         if let Some((index, cell)) = node_id
             .strip_prefix("mobile.sheet.doc_info.database.")
@@ -354,16 +360,17 @@ impl MobileShellView {
             return self.pick_doc_property_date(&date, now_ms);
         }
         if let Some(property_id) = node_id.strip_prefix(DOC_INFO_PROPERTY_PREFIX) {
-            let edits = self
+            let interactive = self
                 .state
                 .active_workspace()
                 .doc_properties
                 .iter()
                 .any(|property| {
                     property.id == property_id
-                        && !matches!(property.kind, PropertyKind::Checkbox | PropertyKind::Other)
+                        && property.kind != PropertyKind::Checkbox
+                        && property_wire_interactive(property.wire_type())
                 });
-            if !edits {
+            if !interactive {
                 return false;
             }
             let in_field = self
@@ -375,8 +382,14 @@ impl MobileShellView {
                 .is_some_and(|edit| *edit == PropertyEdit::Field(property_id.to_owned()));
             let property_id = property_id.to_owned();
             self.commit_doc_property_field(now_ms);
-            // Activating the row in edit ends the edit, as `Done` does.
-            return in_field || self.state.toggle_doc_property_edit(&property_id);
+            if in_field {
+                return true;
+            }
+            let ws_id = self.state.active_workspace_id().to_string();
+            let Some(doc_id) = self.state.page_doc_id().map(str::to_owned) else {
+                return false;
+            };
+            return self.activate_doc_property_action(&ws_id, &doc_id, &property_id, now_ms);
         }
         false
     }

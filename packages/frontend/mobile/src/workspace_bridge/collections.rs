@@ -14,7 +14,7 @@ use affine_client::{
 };
 use affine_store::workspace_db::{DocCustomPropertyInfoRow, WorkspaceDb, WorkspaceDbTableName};
 
-use crate::state::{DocMode, MobileCollection, MobileDocProperty};
+use crate::state::{DocMode, MobileCollection, MobileDocProperty, is_addable_property_kind};
 
 /// Built-in document properties, custom properties, and collection rules projected from a
 /// workspace database in one pass over `DocCustomPropertyInfo` and one pass over `DocProperties`.
@@ -22,7 +22,11 @@ pub(super) struct ProjectedProperties {
     pub(super) edgeless: HashSet<String>,
     pub(super) journals: BTreeMap<String, String>,
     pub(super) page_widths: BTreeMap<String, String>,
+    pub(super) edgeless_themes: BTreeMap<String, String>,
+    pub(super) creators: BTreeMap<String, String>,
+    pub(super) updaters: BTreeMap<String, String>,
     pub(super) doc_properties: Vec<MobileDocProperty>,
+    pub(super) tags_property_deleted: bool,
     pub(super) collections: Vec<MobileCollection>,
     pub(super) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     /// Documents that `isTemplate` marks as templates.
@@ -36,6 +40,9 @@ struct ScannedProperties {
     edgeless: HashSet<String>,
     journals: BTreeMap<String, String>,
     page_widths: BTreeMap<String, String>,
+    edgeless_themes: BTreeMap<String, String>,
+    creators: BTreeMap<String, String>,
+    updaters: BTreeMap<String, String>,
     templates: BTreeSet<String>,
     facts: Option<DocPropertyFacts>,
 }
@@ -65,6 +72,9 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
     let mut edgeless = HashSet::new();
     let mut journals = BTreeMap::new();
     let mut page_widths = BTreeMap::new();
+    let mut edgeless_themes = BTreeMap::new();
+    let mut creators = BTreeMap::new();
+    let mut updaters = BTreeMap::new();
     let mut facts = collect_facts.then(DocPropertyFacts::default);
     let mut templates = BTreeSet::new();
     if let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) {
@@ -88,6 +98,41 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
                     && matches!(width.as_str(), "standard" | "fullWidth")
                 {
                     page_widths.insert(doc.to_owned(), width);
+                }
+            }
+            "edgelessColorTheme" => {
+                let theme = read_text();
+                if let Some(ref theme) = theme
+                    && matches!(theme.as_str(), "light" | "dark")
+                {
+                    edgeless_themes.insert(doc.to_owned(), theme.clone());
+                }
+                if let Some(facts) = facts.as_mut() {
+                    let _ = facts.visit(doc, field, &|| theme.clone());
+                }
+            }
+            "createdBy" => {
+                let raw = read_text();
+                if let Some(ref user_id) = raw {
+                    let trimmed = user_id.trim();
+                    if !trimmed.is_empty() {
+                        creators.insert(doc.to_owned(), trimmed.to_owned());
+                    }
+                }
+                if let Some(facts) = facts.as_mut() {
+                    let _ = facts.visit(doc, field, &|| raw.clone());
+                }
+            }
+            "updatedBy" => {
+                let raw = read_text();
+                if let Some(ref user_id) = raw {
+                    let trimmed = user_id.trim();
+                    if !trimmed.is_empty() {
+                        updaters.insert(doc.to_owned(), trimmed.to_owned());
+                    }
+                }
+                if let Some(facts) = facts.as_mut() {
+                    let _ = facts.visit(doc, field, &|| raw.clone());
                 }
             }
             _ => {
@@ -123,6 +168,9 @@ fn scan_workspace_properties(db: &WorkspaceDb, collect_facts: bool) -> ScannedPr
         edgeless,
         journals,
         page_widths,
+        edgeless_themes,
+        creators,
+        updaters,
         templates,
         facts,
     }
@@ -150,6 +198,9 @@ pub(super) fn project_properties_and_collections(
         edgeless,
         journals,
         page_widths,
+        edgeless_themes,
+        creators,
+        updaters,
         templates,
         facts,
     } = scan_workspace_properties(db, needs_property_source);
@@ -159,14 +210,18 @@ pub(super) fn project_properties_and_collections(
         source.replace_workspace_with_scanned(db, &definitions, columns.clone(), facts);
         Arc::new(source)
     });
+    let tags_property_deleted = definitions
+        .iter()
+        .any(|row| row.id == "tags" && row.is_deleted == Some(true));
     let doc_properties = definitions
         .into_iter()
         .filter_map(|row| {
             let column = columns.remove(&row.id)?;
-            (column.kind != PropertyKind::Other).then(|| MobileDocProperty {
+            is_addable_property_kind(&row.property_type).then(|| MobileDocProperty {
                 id: row.id,
                 name: row.name.unwrap_or_default(),
                 kind: column.kind,
+                property_type: row.property_type,
                 show: row.show.unwrap_or_else(|| "always-show".to_string()),
                 values: column.values,
             })
@@ -211,7 +266,11 @@ pub(super) fn project_properties_and_collections(
         edgeless,
         journals,
         page_widths,
+        edgeless_themes,
+        creators,
+        updaters,
         doc_properties,
+        tags_property_deleted,
         collections,
         collection_rules,
         templates,
@@ -267,10 +326,11 @@ mod tests {
             .into_iter()
             .filter_map(|row| {
                 let column = columns.remove(&row.id)?;
-                (column.kind != PropertyKind::Other).then(|| MobileDocProperty {
+                is_addable_property_kind(&row.property_type).then(|| MobileDocProperty {
                     id: row.id,
                     name: row.name.unwrap_or_default(),
                     kind: column.kind,
+                    property_type: row.property_type,
                     show: row.show.unwrap_or_else(|| "always-show".to_string()),
                     values: column.values,
                 })
@@ -600,7 +660,9 @@ mod tests {
                 Some(expected)
             );
         }
-        assert!(projection.doc_properties.is_empty());
+        assert_eq!(projection.doc_properties.len(), 1);
+        assert_eq!(projection.doc_properties[0].id, "second-template");
+        assert_eq!(projection.doc_properties[0].property_type, "template");
     }
 
     #[test]
@@ -808,5 +870,29 @@ mod tests {
             panic!("expected filter rule for col-other");
         };
         assert_eq!(other_rule.matches(&d1_facts), None);
+    }
+
+    #[test]
+    fn edgeless_color_theme_projects_light_and_dark_from_doc_properties() {
+        let mut db = WorkspaceDb::new("ws-edgeless-theme", "u1", 902);
+        db.initialize_meta().unwrap();
+        let table = WorkspaceDbTableName::DocProperties;
+        for row in [
+            serde_json::json!({ "id": "d-dark", "edgelessColorTheme": "dark" }),
+            serde_json::json!({ "id": "d-light", "edgelessColorTheme": "light" }),
+            serde_json::json!({ "id": "d-system", "edgelessColorTheme": "system" }),
+        ] {
+            db.upsert_db_row(table, &row).unwrap();
+        }
+        let projected = project_properties_and_collections(&db, None, &[]);
+        assert_eq!(
+            projected.edgeless_themes.get("d-dark").map(String::as_str),
+            Some("dark")
+        );
+        assert_eq!(
+            projected.edgeless_themes.get("d-light").map(String::as_str),
+            Some("light")
+        );
+        assert!(!projected.edgeless_themes.contains_key("d-system"));
     }
 }

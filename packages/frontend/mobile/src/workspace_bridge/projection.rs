@@ -113,7 +113,11 @@ impl MobileWorkspaceBridge {
                 collections: projected.collections,
                 collection_rules: projected.collection_rules,
                 page_widths: projected.page_widths,
+                edgeless_themes: projected.edgeless_themes,
+                creators: projected.creators,
+                updaters: projected.updaters,
                 doc_properties: projected.doc_properties,
+                tags_property_deleted: projected.tags_property_deleted,
                 templates: projected.templates,
             };
             (

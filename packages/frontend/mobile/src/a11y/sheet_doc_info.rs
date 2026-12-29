@@ -13,7 +13,10 @@ use affine_i18n::Key;
 
 use crate::locale_format;
 use crate::{
-    state::{ADDABLE_PROPERTY_KINDS, CellEditor, MobileAppState, MobileDocProperty, PropertyEdit},
+    state::{
+        ADDABLE_PROPERTY_KINDS, CellEditor, MobileAppState, MobileDocProperty, PropertyEdit,
+        is_addable_property_kind, property_wire_interactive,
+    },
     views::{
         DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label,
         doc_info_databases::{
@@ -24,12 +27,12 @@ use crate::{
             DOC_INFO_ADD_PROPERTY, DOC_INFO_DATE_MONTH, DOC_INFO_DATE_NEXT, DOC_INFO_DATE_PREV,
             DOC_INFO_DEFINITION_NAME, DOC_INFO_DEFINITION_PREFIX, DOC_INFO_PROPERTY_DONE,
             DOC_INFO_PROPERTY_FIELD, WEEKDAY_H, doc_info_add_kind_id, doc_info_day_id,
-            property_definition_items, property_kind_name,
+            property_definition_items, property_wire_name,
         },
         doc_info_outgoing_id,
         doc_info_properties::{
             BORDER, DOC_INFO_PROPERTIES_TOGGLE, DOC_INFO_PROPERTY_PREFIX, GAP, HEADING_H,
-            property_name, property_value,
+            property_display_value, property_name,
         },
         doc_info_tag_id, doc_info_times,
         journal_activity_sheet::{
@@ -437,11 +440,57 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         .doc_by_id(doc_id)
         .map(|doc| doc.tags.as_slice())
         .unwrap_or_default();
-    let tags = &state.active_workspace().tags;
+    let ws = state.active_workspace();
     let (properties, hidden) = state.doc_info_properties(doc_id);
-    for (tag_id, name) in tags {
-        let checked = doc_tags.contains(tag_id);
-        rows.switch(doc_info_tag_id(tag_id), name.clone(), checked, !writable);
+    let (tags_def, tags_visible, tags_hides) = state.tags_property_visibility(doc_id);
+    let total_hidden = hidden + usize::from(tags_hides);
+    if let Some(tags_prop) = tags_def.as_ref().filter(|_| tags_visible) {
+        let tags_name = property_name(tags_prop, locale);
+        let definition = state
+            .doc_property_definition_open()
+            .filter(|(open, _)| *open == "tags");
+        rows.push_inline(
+            format!("{DOC_INFO_DEFINITION_PREFIX}tags"),
+            AccessibilityRole::Button,
+            tags_name.clone(),
+            AccessibilityState {
+                selected: definition.is_some(),
+                ..AccessibilityState::default()
+            },
+            (
+                ROW_H,
+                Inline::Columns {
+                    start: 0,
+                    span: 1,
+                    of: 2,
+                },
+            ),
+        );
+        rows.push_inline(
+            format!("{DOC_INFO_PROPERTY_PREFIX}tags"),
+            AccessibilityRole::Region,
+            format!(
+                "{tags_name}: {}",
+                property_display_value(state, doc_id, tags_prop, "", locale)
+            ),
+            AccessibilityState::default(),
+            (
+                ROW_H,
+                Inline::Columns {
+                    start: 1,
+                    span: 1,
+                    of: 2,
+                },
+            ),
+        );
+        rows.skip(ROW_H);
+        if let Some((_, confirming)) = definition {
+            property_definition_rows(&mut rows, state, tags_prop, confirming);
+        }
+        for (tag_id, name) in &ws.tags {
+            let checked = doc_tags.contains(tag_id);
+            rows.switch(doc_info_tag_id(tag_id), name.clone(), checked, !writable);
+        }
     }
     let editing = info
         .and_then(|info| info.editing.as_ref())
@@ -457,10 +506,11 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         let definition = state
             .doc_property_definition_open()
             .filter(|(open, _)| *open == property.id);
-        let name_role = if property.kind == PropertyKind::Other {
-            AccessibilityRole::Region
-        } else {
+        let wire = property.wire_type();
+        let name_role = if is_addable_property_kind(wire) {
             AccessibilityRole::Button
+        } else {
+            AccessibilityRole::Region
         };
         rows.push_inline(
             format!("{DOC_INFO_DEFINITION_PREFIX}{}", property.id),
@@ -489,15 +539,29 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
                     ..Default::default()
                 },
             )
+        } else if wire == "template" {
+            let checked = state.active_workspace().template_docs.contains(doc_id);
+            (
+                AccessibilityRole::Button,
+                name,
+                AccessibilityState {
+                    checked: Some(checked),
+                    disabled: !writable,
+                    ..Default::default()
+                },
+            )
         } else {
-            let role = if writable && property.kind != PropertyKind::Other {
+            let role = if writable && property_wire_interactive(wire) {
                 AccessibilityRole::Button
             } else {
                 AccessibilityRole::Region
             };
             (
                 role,
-                format!("{name}: {}", property_value(value, locale)),
+                format!(
+                    "{name}: {}",
+                    property_display_value(state, doc_id, property, value, locale)
+                ),
                 AccessibilityState {
                     selected: matches!(edit, Some(PropertyEdit::Date { .. })),
                     ..AccessibilityState::default()
@@ -523,7 +587,15 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
             property_definition_rows(&mut rows, state, property, confirming);
         }
         if let Some(PropertyEdit::Date { month, .. }) = edit {
-            date_picker_rows(&mut rows, state, month, value);
+            let selected = if wire == "journal" {
+                state
+                    .doc_by_id(doc_id)
+                    .and_then(|doc| doc.journal_date.as_deref())
+                    .unwrap_or("")
+            } else {
+                value
+            };
+            date_picker_rows(&mut rows, state, month, selected);
         }
     }
     let can_add = state.can_create_workspace_property();
@@ -534,14 +606,20 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         !can_add,
     );
     if can_add && info.is_some_and(|info| info.add_property_open) {
-        for kind in ADDABLE_PROPERTY_KINDS {
-            let name = property_kind_name(kind, locale).to_owned();
-            rows.button(doc_info_add_kind_id(kind), name, false, false);
+        for wire in ADDABLE_PROPERTY_KINDS {
+            let added = state.is_property_kind_added(wire);
+            let name = property_wire_name(wire, locale);
+            let label = if added {
+                format!("{name} ({})", Key::SettingsWorkspaceAdded.t(locale))
+            } else {
+                name.to_owned()
+            };
+            rows.button(doc_info_add_kind_id(wire), label, false, added);
         }
     }
-    if hidden > 0 {
+    if total_hidden > 0 {
         let shown = info.is_some_and(|info| info.properties_expanded);
-        let label = locale_format::property_toggle_label(state.locale(), hidden, shown);
+        let label = locale_format::property_toggle_label(state.locale(), total_hidden, shown);
         rows.button(DOC_INFO_PROPERTIES_TOGGLE.to_string(), label, false, false);
     }
     rows.skip(BORDER);
@@ -712,6 +790,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             kind,
+            property_type: String::new(),
             show: "always-show".into(),
             values: Default::default(),
         };

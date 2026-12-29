@@ -297,6 +297,11 @@ pub(super) fn perform_sheet_a11y_action(
             if let Some(property_id) =
                 node_id.strip_prefix(crate::views::doc_info_properties::DOC_INFO_PROPERTY_PREFIX)
             {
+                if let Some(changed) =
+                    state.activate_builtin_doc_property_state(&ws_id, &doc_id, property_id)
+                {
+                    return changed;
+                }
                 // A checkbox toggles, and another value opens its editor.
                 return match state.toggled_doc_property(&doc_id, property_id) {
                     Some(value) => {

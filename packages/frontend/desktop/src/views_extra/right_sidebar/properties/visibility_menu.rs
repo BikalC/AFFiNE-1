@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use affine_client::WorkspaceSession;
 use affine_i18n::Key;
 use ui::{
     Anchor, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -12,14 +13,14 @@ use ui_tokens::{
 
 use crate::{
     DesktopFlexExt,
-    widgets::menu_item::{menu_divider, menu_surface},
+    locale_format::PROPERTY_KINDS,
+    widgets::menu_item::{MenuRowKind, menu_divider, menu_row_box, menu_surface},
 };
 
 use super::{
     PropertyFocusStop,
     custom_rows::{
-        ControlKey, KINDS, Menu, Panel, Row, activate, close_menu, discard_menu, icon,
-        property_type_icon,
+        ControlKey, Menu, Panel, Row, activate, close_menu, discard_menu, icon, property_type_icon,
     },
     property_input::PropertyInput,
     row_order::OrderedRow,
@@ -144,8 +145,21 @@ impl Panel<'_> {
             self.stops[index + 1..].rotate_right(count);
         }
         let controls = self.controls.clone();
+        let rtl = self.window.layout_direction() == ui::Direction::Rtl;
         let popup = anchored()
-            .attach(bounds, Anchor::BottomLeft)
+            .anchor(if rtl {
+                Anchor::TopRight
+            } else {
+                Anchor::TopLeft
+            })
+            .attach(
+                bounds,
+                if rtl {
+                    Anchor::BottomRight
+                } else {
+                    Anchor::BottomLeft
+                },
+            )
             .offset(point(px(0.0), px(4.0)))
             .child(content.track_focus(&menu_focus).on_mouse_down_out(
                 move |event, window, app| {
@@ -185,59 +199,86 @@ impl Panel<'_> {
 
     pub(super) fn add_menu(&mut self, rows: &[OrderedRow<'_>]) -> Stateful<Div> {
         let locale = self.shell_state().locale();
-        let input = self.input(
-            "create.name",
-            "",
-            Key::DocHistoryUnnamed.t(locale),
-            None,
-            false,
-        );
+        let palette = self.properties.palette;
+        let prefix = self.properties.location.snapshot_prefix();
         let mut menu = self
             .menu("create")
-            .child(self.name_field(input.clone()))
-            .child(self.menu_label(Key::SettingsWorkspacePropertyType.t(locale)));
-        for (kind, key, glyph) in KINDS.into_iter().chain([
-            (
-                "updatedBy",
-                Key::SettingsWorkspacePropertyKindsLastEditedBy,
-                icons::MEMBER,
-            ),
-            ("template", Key::DocPageHeaderTemplate, icons::TEMPLATE),
-        ]) {
+            .child(self.menu_label(Key::SettingsWorkspacePropertyType.t(locale)))
+            .child(menu_divider(palette));
+        for &(kind, key) in &PROPERTY_KINDS {
+            if !WorkspaceSession::can_create_workspace_property(kind) {
+                continue;
+            }
             let label = key.t(locale);
+            let glyph = property_type_icon(kind);
+            let added = WorkspaceSession::workspace_property_unique_id(kind).is_some_and(|id| {
+                rows.iter().any(|row| match row {
+                    OrderedRow::Metadata(row) => row.id == id,
+                    OrderedRow::Custom(row) => row.info.id == id,
+                })
+            });
+            if added {
+                let row_kind = MenuRowKind::Normal.enabled(false);
+                let item = menu_row_box(
+                    self.properties
+                        .custom_key(self.target, ControlKey::Field("create", kind)),
+                    row_kind,
+                    palette,
+                )
+                .px(px(3.0))
+                .snapshot(ui::snap_id!("{prefix}.custom.create.{kind}"), None)
+                .snapshot_text(label)
+                .child(row_kind.icon(glyph.svg.as_bytes(), palette))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(
+                            div()
+                                .flex_shrink(0.0)
+                                .text_size(px(12.0))
+                                .text_color(palette.text_muted)
+                                .child(Key::SettingsWorkspaceAdded.t(locale)),
+                        ),
+                );
+                menu = menu.child(item);
+                continue;
+            }
             let (button, stop) = self.menu_control(&format!("create.{kind}"), label, Some(glyph));
             let controls = self.controls.clone();
-            let input = input.clone();
             let shell = self.properties.shell.clone();
             let doc = self.properties.doc.clone();
             let target = self.target.clone();
             menu = menu.child(activate(button, stop, move |window, app| {
-                let name = input.read(app).text();
-                let name = if name.trim().is_empty() { label } else { &name };
                 let created = shell.update(app, |shell, cx| {
                     if target.is_readonly(shell) {
                         return None;
                     }
-                    let id = shell.state.store.create_custom_property(&doc, name, kind)?;
+                    let id = shell
+                        .state
+                        .store
+                        .create_custom_property(&doc, label, kind)?;
                     shell.flush_persistence();
                     cx.notify();
                     Some(id)
                 });
                 if let Some(id) = created {
-                    if matches!(kind, "template" | "updatedBy") {
-                        controls.update(app, |state, cx| {
-                            if let Some((menu, anchor)) = &mut state.menu {
-                                *menu = Menu::Edit(id);
-                                anchor.handle.focus(window, cx);
-                                cx.notify();
-                            }
-                        });
-                    } else {
-                        close_menu(&controls, window, app);
-                    }
+                    controls.update(app, |state, cx| {
+                        if let Some((menu, anchor)) = &mut state.menu {
+                            *menu = Menu::Edit(id);
+                            anchor.handle.focus(window, cx);
+                            cx.notify();
+                        }
+                    });
                 }
             }));
         }
+        let mut has_hidden_divider = false;
         for row in rows.iter().copied().filter(|row| row.hidden()) {
             let (id, label, icon) = match row {
                 OrderedRow::Custom(row) => (row.info.id.as_str(), row.label, row.icon),
@@ -246,6 +287,10 @@ impl Panel<'_> {
                 OrderedRow::Metadata(row) if row.definition.is_none() => continue,
                 OrderedRow::Metadata(row) => (row.id, row.label, property_type_icon(row.kind)),
             };
+            if !has_hidden_divider {
+                menu = menu.child(menu_divider(palette));
+                has_hidden_divider = true;
+            }
             let (button, stop) = self.menu_control(&format!("show.{id}"), label, Some(icon));
             let controls = self.controls.clone();
             let edit = self.edit(id);
@@ -555,10 +600,8 @@ mod tests {
                 }));
                 platform_window.request_frame();
             };
-            for (menu, anchor, name) in [
-                ("create", "add".to_owned(), "create.name".to_owned()),
-                ("edit", format!("{id}.name"), format!("{id}.edit.name")),
-            ] {
+            for (menu, anchor, name) in [("edit", format!("{id}.name"), format!("{id}.edit.name"))]
+            {
                 let anchor = format!("{PREFIX}.{anchor}");
                 let input_id = format!("{PREFIX}.{name}");
                 let menu_id = format!("{PREFIX}.menu.{menu}");
@@ -942,6 +985,254 @@ mod tests {
                 (ink_center - cell_center).abs() <= 2.5,
                 "{theme:?}: day 15 ink [{min_x}..={max_x}] center={ink_center} drifted from cell center={cell_center}"
             );
+        }
+    }
+
+    #[test]
+    fn add_property_menu_exposes_all_14_kinds_singleton_guard_and_viewport_bounds() {
+        const DOC: &str = "doc-sync";
+        const PREFIX: &str = "desktop.inspector.custom";
+
+        for (width, height, locale, dir) in [
+            (1280u32, 800u32, ui_i18n::Locale::En, ui::Direction::Ltr),
+            (800, 600, ui_i18n::Locale::En, ui::Direction::Ltr),
+            (800, 600, ui_i18n::Locale::Ar, ui::Direction::Rtl),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.display_language = locale.code().to_owned();
+            state.open_doc_in_active_pane(DOC);
+            state.inspector_tab = Some(DocInspectorTab::Info);
+
+            let platform = HeadlessPlatform::new(width, height, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(width as f32), px(height as f32)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |window, cx| {
+                        window.set_root_layout_direction(dir);
+                        cx.new(|cx| DesktopShellView::new(state, cx))
+                    },
+                )
+                .expect("desktop window")
+            });
+            let platform_window = platform.windows().pop().expect("headless window");
+            platform_window.request_frame();
+
+            let add_bounds = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements[&format!("{PREFIX}.add")].bounds
+                    })
+                    .expect("desktop view")
+            });
+            platform_window.simulate_click(point(
+                px(add_bounds.x + add_bounds.width / 2.0),
+                px(add_bounds.y + add_bounds.height / 2.0),
+            ));
+            platform_window.request_frame();
+
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let els = &window.frame_snapshot().elements;
+                        assert!(
+                            !els.contains_key(&format!("{PREFIX}.create.name")),
+                            "JS 0.27.5 add-property menu has no inline name input"
+                        );
+                        let menu = &els[&format!("{PREFIX}.menu.create")];
+                        assert!(menu.bounds.x >= -0.5, "{width}x{height} {dir:?}: {menu:?}");
+                        assert!(
+                            menu.bounds.right() <= width as f32 + 0.5,
+                            "{width}x{height} {dir:?}: {menu:?}"
+                        );
+                        assert!(menu.bounds.y >= -0.5, "{width}x{height} {dir:?}: {menu:?}");
+                        assert!(
+                            menu.content_mask.bottom() <= height as f32 + 0.5,
+                            "{width}x{height} {dir:?}: {menu:?}"
+                        );
+                        let mut prev_y = f32::NEG_INFINITY;
+                        for &(kind, _) in &PROPERTY_KINDS {
+                            let id = format!("{PREFIX}.create.{kind}");
+                            let el = els
+                                .get(&id)
+                                .unwrap_or_else(|| panic!("missing {id} in {width}x{height}"));
+                            assert!(
+                                el.bounds.y > prev_y,
+                                "{id} out of 0.27.5 order: {} <= {prev_y}",
+                                el.bounds.y
+                            );
+                            prev_y = el.bounds.y;
+                        }
+                    })
+                    .expect("desktop view")
+            });
+        }
+
+        // Verify singleton `tags` cannot be duplicated and all 13 non-singleton kinds persist.
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Dark, "2026-12-02");
+        state.open_doc_in_active_pane(DOC);
+        state.inspector_tab = Some(DocInspectorTab::Info);
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .expect("desktop window")
+        });
+        let platform_window = platform.windows().pop().expect("headless window");
+        platform_window.request_frame();
+
+        let click_id = |id: &str| {
+            let bounds = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements[id].bounds
+                    })
+                    .expect("desktop view")
+            });
+            platform_window.simulate_click(point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            ));
+            platform_window.request_frame();
+        };
+
+        click_id(&format!("{PREFIX}.add"));
+        click_id(&format!("{PREFIX}.create.tags"));
+        app.update(|cx| {
+            handle
+                .update(cx, |view, window, _| {
+                    assert!(
+                        view.state
+                            .store
+                            .custom_property_rows(DOC)
+                            .iter()
+                            .all(|(row, _)| row.id != "tags"),
+                        "clicking disabled Added tags must not duplicate it"
+                    );
+                    assert!(
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key(&format!("{PREFIX}.menu.create")),
+                        "clicking disabled Added tags keeps menu open"
+                    );
+                })
+                .expect("desktop view")
+        });
+
+        // Create custom and built-in kinds directly via store + verify Menu::Edit(id) opens.
+        for kind in [
+            "text",
+            "createdBy",
+            "createdAt",
+            "updatedAt",
+            "docPrimaryMode",
+            "journal",
+            "edgelessTheme",
+            "pageWidth",
+            "template",
+        ] {
+            let open = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key(&format!("{PREFIX}.menu.create"))
+                    })
+                    .expect("desktop view")
+            });
+            if !open {
+                let (add_bounds, add_mask) = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            let el = &window.frame_snapshot().elements[&format!("{PREFIX}.add")];
+                            (el.bounds, el.content_mask)
+                        })
+                        .expect("desktop view")
+                });
+                if add_bounds.bottom() > add_mask.bottom() {
+                    platform_window.dispatch_input(PlatformInput::Scroll(ui::ScrollEvent {
+                        position: point(px(add_mask.x + 20.0), px(add_mask.y + 40.0)),
+                        delta: ui::ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                        ..Default::default()
+                    }));
+                    platform_window.request_frame();
+                }
+                click_id(&format!("{PREFIX}.add"));
+            }
+            let (target, mask) = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let el =
+                            &window.frame_snapshot().elements[&format!("{PREFIX}.create.{kind}")];
+                        (el.bounds, el.content_mask)
+                    })
+                    .expect("desktop view")
+            });
+            if target.bottom() > mask.bottom() {
+                let first = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            window.frame_snapshot().elements[&format!("{PREFIX}.create.tags")]
+                                .bounds
+                        })
+                        .expect("desktop view")
+                });
+                platform_window.dispatch_input(PlatformInput::Scroll(ui::ScrollEvent {
+                    position: point(px(first.x + 20.0), px(first.y + 10.0)),
+                    delta: ui::ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                    ..Default::default()
+                }));
+                platform_window.request_frame();
+            }
+            click_id(&format!("{PREFIX}.create.{kind}"));
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, window, _| {
+                        assert!(
+                            view.state
+                                .store
+                                .custom_property_rows(DOC)
+                                .iter()
+                                .any(|(row, _)| row.property_type == kind),
+                            "expected {kind} persisted in DesktopDocStore"
+                        );
+                        assert!(
+                            window
+                                .frame_snapshot()
+                                .elements
+                                .contains_key(&format!("{PREFIX}.menu.edit")),
+                            "creating {kind} should open its edit menu"
+                        );
+                    })
+                    .expect("desktop view")
+            });
+            app.update(|cx| {
+                AnyWindowHandle::from(handle)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(Keystroke::parse("escape").expect("escape"), cx);
+                    })
+                    .expect("desktop view");
+            });
+            platform_window.request_frame();
         }
     }
 }

@@ -12,6 +12,7 @@ mod derived;
 mod discussion;
 mod doc_info;
 mod doc_info_cells;
+mod doc_info_kinds;
 mod doc_previews;
 mod doc_record;
 mod home;
@@ -72,11 +73,13 @@ pub use discussion::{
     COMMENT_PAGE_SIZE, CommentComposer, CommentFilter, CommentRef, CommentsPanel, DiscussionState,
     NOTIFICATION_PAGE_SIZE, NotificationEmptyStatus, NotificationInbox, NotificationJump,
 };
-pub(crate) use doc_info::{
-    ADDABLE_PROPERTY_KINDS, PropertyDefinitionChange, PropertyEdit, property_kind_wire,
-    unique_property_name,
-};
+pub(crate) use doc_info::{PropertyDefinitionChange, PropertyEdit};
 pub(crate) use doc_info_cells::CellEditor;
+pub(crate) use doc_info_kinds::{
+    ADDABLE_PROPERTY_KINDS, is_addable_property_kind, next_edgeless_theme, next_page_width,
+    property_kind_renameable, property_kind_unique_id, property_kind_wire,
+    property_wire_interactive, unique_property_name,
+};
 #[cfg(test)]
 pub(crate) use doc_previews::MAX_PREVIEW_READ_BATCH;
 #[cfg(not(target_family = "wasm"))]

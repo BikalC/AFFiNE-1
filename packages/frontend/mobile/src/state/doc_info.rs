@@ -18,44 +18,14 @@ use crate::views::{
 };
 
 use super::{
-    CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileDocProperty, MobileSheet, TextFieldMut,
+    CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileSheet, TextFieldMut,
     doc_info_cells::{CellEditor, CellRef},
+    doc_info_kinds::{is_addable_property_kind, property_kind_renameable},
     workspace::next_revision,
 };
 
-/// The property types that `+ Add property` creates and the sheet shows, in the order of the
-/// `0.27.5` type list.
-pub(crate) const ADDABLE_PROPERTY_KINDS: [PropertyKind; 4] = [
-    PropertyKind::Text,
-    PropertyKind::Number,
-    PropertyKind::Checkbox,
-    PropertyKind::Date,
-];
-
-/// The `type` that the workspace property table stores for `kind`.
-pub(crate) fn property_kind_wire(kind: PropertyKind) -> Option<&'static str> {
-    match kind {
-        PropertyKind::Text => Some("text"),
-        PropertyKind::Number => Some("number"),
-        PropertyKind::Checkbox => Some("checkbox"),
-        PropertyKind::Date => Some("date"),
-        PropertyKind::Other => None,
-    }
-}
-
-/// `name`, or the next free name in its sequence (`Text 2`, or `Text 3` after `Text 2`), as
-/// `0.27.5` `generateUniqueNameInSequence` picks it.
-pub(crate) fn unique_property_name(name: &str, taken: &[&str]) -> String {
-    let mut candidate = name.to_owned();
-    while taken.contains(&candidate.as_str()) {
-        let stem = candidate.trim_end_matches(|c: char| c.is_ascii_digit());
-        candidate = match candidate[stem.len()..].parse::<u64>() {
-            Ok(number) => format!("{stem}{}", number.saturating_add(1)),
-            Err(_) => format!("{candidate} 2"),
-        };
-    }
-    candidate
-}
+#[cfg(test)]
+use super::doc_info_kinds::unique_property_name;
 
 /// What the field of `Doc Info` edits: a property value, a property name, or a database cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -319,42 +289,6 @@ impl MobileAppState {
         true
     }
 
-    /// Add workspace property `id` of `kind` named `name` before the other properties, as the
-    /// store wrote it, and close the type list.
-    pub(crate) fn insert_doc_property_scoped(
-        &mut self,
-        ws_id: &str,
-        id: &str,
-        kind: PropertyKind,
-        name: &str,
-    ) -> bool {
-        if self.active_workspace_id() != ws_id || !self.can_create_workspace_property() {
-            return false;
-        }
-        let ws = self.active_workspace_mut();
-        if ws.doc_properties.iter().any(|property| property.id == id) {
-            return false;
-        }
-        let property = MobileDocProperty {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            kind,
-            show: "always-show".to_owned(),
-            values: Default::default(),
-        };
-        ws.doc_properties.insert(0, property);
-        ws.navigation_revision = next_revision();
-        if let Some(info) = self.page_session.doc_info.as_mut() {
-            info.add_property_open = false;
-            info.editing = Some(PropertyEdit::Definition {
-                property_id: id.to_owned(),
-                confirm_delete: false,
-            });
-            info.reveal_definition = true;
-        }
-        true
-    }
-
     pub(crate) fn doc_property_definition_open(&self) -> Option<(&str, bool)> {
         match self.page_session.doc_info.as_ref()?.editing.as_ref()? {
             PropertyEdit::Definition {
@@ -385,7 +319,7 @@ impl MobileAppState {
             .active_workspace()
             .doc_properties
             .iter()
-            .find(|property| property.id == id && ADDABLE_PROPERTY_KINDS.contains(&property.kind));
+            .find(|property| property.id == id && is_addable_property_kind(property.wire_type()));
         if let Some(property) = property {
             if let Some((_, initial)) = name_target.filter(|(name_id, _)| *name_id == id) {
                 let name = property_name(property, self.locale());
@@ -396,6 +330,9 @@ impl MobileAppState {
                     self.page_session.property_field.set(name);
                 }
             }
+            return;
+        }
+        if id == "tags" && !self.active_workspace().tags_property_deleted {
             return;
         }
 
@@ -475,10 +412,13 @@ impl MobileAppState {
     }
 
     pub(crate) fn doc_property_definition_exists(&self, id: &str) -> bool {
-        self.active_workspace()
-            .doc_properties
+        let ws = self.active_workspace();
+        if id == "tags" {
+            return !ws.tags_property_deleted;
+        }
+        ws.doc_properties
             .iter()
-            .any(|property| property.id == id && ADDABLE_PROPERTY_KINDS.contains(&property.kind))
+            .any(|property| property.id == id && is_addable_property_kind(property.wire_type()))
     }
 
     pub(crate) fn edit_doc_property_definition_scoped(
@@ -494,25 +434,48 @@ impl MobileAppState {
             return false;
         }
         let ws = self.active_workspace_mut();
-        let Some(index) = ws
+        if let Some(index) = ws
             .doc_properties
             .iter()
             .position(|property| property.id == id)
-        else {
+        {
+            let property = &mut ws.doc_properties[index];
+            match change {
+                PropertyDefinitionChange::Name(name)
+                    if property_kind_renameable(property.wire_type()) && property.name != name =>
+                {
+                    name.clone_into(&mut property.name)
+                }
+                PropertyDefinitionChange::Visibility(show) if property.show != show => {
+                    show.clone_into(&mut property.show)
+                }
+                PropertyDefinitionChange::Delete => {
+                    let removed = ws.doc_properties.remove(index);
+                    if removed.id == "tags" {
+                        ws.tags_property_deleted = true;
+                    }
+                }
+                _ => return false,
+            }
+        } else if id == "tags" {
+            match change {
+                PropertyDefinitionChange::Visibility(show) if show != "always-show" => {
+                    ws.doc_properties.push(super::MobileDocProperty {
+                        id: "tags".to_owned(),
+                        name: String::new(),
+                        kind: PropertyKind::Other,
+                        property_type: "tags".to_owned(),
+                        show: show.to_owned(),
+                        values: Default::default(),
+                    });
+                }
+                PropertyDefinitionChange::Delete => {
+                    ws.tags_property_deleted = true;
+                }
+                _ => return false,
+            }
+        } else {
             return false;
-        };
-        let property = &mut ws.doc_properties[index];
-        match change {
-            PropertyDefinitionChange::Name(name) if property.name != name => {
-                name.clone_into(&mut property.name)
-            }
-            PropertyDefinitionChange::Visibility(show) if property.show != show => {
-                show.clone_into(&mut property.show)
-            }
-            PropertyDefinitionChange::Delete => {
-                ws.doc_properties.remove(index);
-            }
-            _ => return false,
         }
         ws.navigation_revision = next_revision();
         if matches!(change, PropertyDefinitionChange::Delete)
@@ -530,7 +493,15 @@ impl MobileAppState {
     pub(crate) fn start_doc_property_name(&mut self, id: &str, name: String) -> bool {
         if self.doc_property_definition_open() != Some((id, false))
             || !self.can_create_workspace_property()
-            || !self.doc_property_definition_exists(id)
+            || !self
+                .active_workspace()
+                .doc_properties
+                .iter()
+                .any(|property| {
+                    property.id == id
+                        && is_addable_property_kind(property.wire_type())
+                        && property_kind_renameable(property.wire_type())
+                })
         {
             return false;
         }
@@ -595,17 +566,30 @@ impl MobileAppState {
             return false;
         };
         let value = property.values.get(&doc_id).cloned().unwrap_or_default();
-        let edit = match property.kind {
-            PropertyKind::Text | PropertyKind::Number => PropertyEdit::Field(property_id.into()),
-            PropertyKind::Date => PropertyEdit::Date {
+        let edit = if property.wire_type() == "journal" {
+            let current = self
+                .doc_by_id(&doc_id)
+                .and_then(|doc| doc.journal_date.as_deref())
+                .filter(|date| !date.is_empty());
+            PropertyEdit::Date {
                 property_id: property_id.into(),
-                month: if value.is_empty() {
-                    self.today_date.clone()
-                } else {
-                    value.clone()
+                month: current.unwrap_or(&self.today_date).to_owned(),
+            }
+        } else {
+            match property.kind {
+                PropertyKind::Text | PropertyKind::Number => {
+                    PropertyEdit::Field(property_id.into())
+                }
+                PropertyKind::Date => PropertyEdit::Date {
+                    property_id: property_id.into(),
+                    month: if value.is_empty() {
+                        self.today_date.clone()
+                    } else {
+                        value.clone()
+                    },
                 },
-            },
-            PropertyKind::Checkbox | PropertyKind::Other => return false,
+                PropertyKind::Checkbox | PropertyKind::Other => return false,
+            }
         };
         let Some(info) = self.page_session.doc_info.as_mut() else {
             return false;
@@ -970,6 +954,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             kind,
+            property_type: String::new(),
             show: "always-show".into(),
             values: value
                 .map(|v| [("doc-arch".to_string(), v.to_string())].into())
@@ -1078,6 +1063,7 @@ mod tests {
             id: "status".into(),
             name: "Status".into(),
             kind: PropertyKind::Text,
+            property_type: "text".into(),
             show: "always-show".into(),
             values: [("doc-arch".to_string(), "  Draft  ".to_string())].into(),
         }];

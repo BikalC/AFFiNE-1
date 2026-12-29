@@ -530,6 +530,15 @@ impl MobileShellView {
             return false;
         };
         let ws_id = self.state.active_workspace_id().to_string();
+        let is_journal = self
+            .state
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .any(|property| property.id == property_id && property.wire_type() == "journal");
+        if is_journal {
+            return self.pick_journal_property_date_action(&ws_id, &doc_id, date, now_ms);
+        }
         self.set_doc_property_action(&ws_id, &doc_id, &property_id, date, now_ms)
     }
 
@@ -540,25 +549,41 @@ impl MobileShellView {
         kind: affine_client::domain::PropertyKind,
         now_ms: f64,
     ) -> bool {
+        let Some(wire) = crate::state::property_kind_wire(kind) else {
+            return false;
+        };
+        self.create_doc_property_kind_action(wire, now_ms)
+    }
+
+    /// Create a workspace property of any `0.27.5` `WorkspacePropertyTypes` wire type `wire`
+    /// before the other properties, skipping already-added singleton types (`tags`).
+    pub fn create_doc_property_kind_action(&mut self, wire: &str, now_ms: f64) -> bool {
         if self.state.active_sheet != crate::state::MobileSheet::DocInfo
             || !self.state.can_create_workspace_property()
-            || crate::state::property_kind_wire(kind).is_none()
+            || !crate::state::is_addable_property_kind(wire)
+            || self.state.is_property_kind_added(wire)
             || !self.doc_info_bridge_matches_workspace()
         {
             return false;
         }
         let ws_id = self.state.active_workspace_id().to_string();
-        let name = crate::views::property_kind_name(kind, self.state.locale());
+        let name = crate::views::property_wire_name(wire, self.state.locale());
         let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .create_doc_property(&mut self.state, &ws_id, kind, name, time)
+                .create_doc_property_by_wire(&mut self.state, &ws_id, wire, name, time)
                 .unwrap_or_default();
         }
-        // A workspace without a store picks an ID and a free name as the store does.
-        let Ok(seed) = blocksuite_playground_doc::try_random_client_id() else {
-            return false;
+        // A workspace without a store picks the singleton ID or a random ID and a free name as
+        // the store does.
+        let id = if let Some(unique_id) = crate::state::property_kind_unique_id(wire) {
+            unique_id.to_owned()
+        } else {
+            let Ok(seed) = blocksuite_playground_doc::try_random_client_id() else {
+                return false;
+            };
+            format!("{seed:x}")
         };
         let names: Vec<&str> = self
             .state
@@ -569,7 +594,7 @@ impl MobileShellView {
             .collect();
         let name = crate::state::unique_property_name(name, &names);
         self.state
-            .insert_doc_property_scoped(&ws_id, &format!("{seed:x}"), kind, &name)
+            .insert_doc_property_scoped_wire(&ws_id, &id, wire, &name)
     }
 
     pub(crate) fn edit_doc_property_definition_action(

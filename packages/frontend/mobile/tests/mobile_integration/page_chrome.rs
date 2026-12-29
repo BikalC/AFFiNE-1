@@ -167,6 +167,7 @@ fn doc_info_with_links_and_properties() -> MobileAppState {
         id: id.into(),
         name: id.into(),
         kind,
+        property_type: String::new(),
         show: show.into(),
         values: value
             .map(|v| [("doc-arch".to_string(), v.to_string())].into())
@@ -636,6 +637,7 @@ fn doc_info_opens_the_head_inserted_definition_after_scrolling_and_edits_it() {
             id: format!("fixture-{index}"),
             name: format!("Property {index}"),
             kind: PropertyKind::Text,
+            property_type: "text".into(),
             show: "always-show".into(),
             values: Default::default(),
         }));
@@ -675,7 +677,8 @@ fn doc_info_opens_the_head_inserted_definition_after_scrolling_and_edits_it() {
     ] {
         assert!(shell.activate("mobile.sheet.doc_info.add_property"));
         update(&mut |view, _, _| {
-            view.state.sheet_scroll_y = view.state.sheet_extent.max_scroll();
+            let max_scroll = view.state.sheet_extent.max_scroll();
+            view.state.sheet_scroll_y = (max_scroll - 420.0).clamp(450.0, max_scroll);
             assert!(view.state.sheet_scroll_y > 400.0);
         });
         let choice = format!("mobile.sheet.doc_info.add_property.{kind}");
@@ -771,6 +774,7 @@ fn doc_info_keeps_long_definition_copy_visible_and_rejects_delete_when_read_only
                 id: id.into(),
                 name: name.into(),
                 kind,
+                property_type: String::new(),
                 show: "always-show".into(),
                 values: Default::default(),
             },

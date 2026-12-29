@@ -7,7 +7,9 @@ use affine_client::{
 };
 use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
 
-use crate::state::{DocMode, MobileAppState, PropertyDefinitionChange, property_kind_wire};
+use crate::state::{
+    DocMode, MobileAppState, PropertyDefinitionChange, is_addable_property_kind, property_kind_wire,
+};
 
 use super::MobileWorkspaceBridge;
 
@@ -410,12 +412,28 @@ impl MobileWorkspaceBridge {
         name: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() || !state.can_create_workspace_property() {
-            return Ok(false);
-        }
         let Some(wire) = property_kind_wire(kind) else {
             return Ok(false);
         };
+        self.create_doc_property_by_wire(state, ws_id, wire, name, now_ms)
+    }
+
+    /// Persist a new workspace property of `0.27.5` wire type `wire` named `name` before the
+    /// other properties in `db$docCustomPropertyInfo`, and mirror it into `MobileAppState`.
+    pub fn create_doc_property_by_wire(
+        &mut self,
+        state: &mut MobileAppState,
+        ws_id: &str,
+        wire: &str,
+        name: &str,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        if ws_id != self.session.space_id()
+            || !state.can_create_workspace_property()
+            || !is_addable_property_kind(wire)
+        {
+            return Ok(false);
+        }
         let Some(id) = self
             .session
             .create_workspace_property_before(name, wire, now_ms)?
@@ -429,7 +447,7 @@ impl MobileWorkspaceBridge {
         .find(|row| row.id == id)
         .and_then(|row| row.name)
         .unwrap_or_else(|| name.to_owned());
-        Ok(state.insert_doc_property_scoped(ws_id, &id, kind, &stored))
+        Ok(state.insert_doc_property_scoped_wire(ws_id, &id, wire, &stored))
     }
 
     /// Write a workspace property definition and mirror the committed change into the shell.
