@@ -87,6 +87,40 @@ impl RichParagraph {
         resolve_reference: impl Fn(&str) -> ReferenceResolution,
         resolve_mention: impl Fn(&str) -> MentionUserState,
     ) -> anyhow::Result<PreparedRichParagraph<'_>> {
+        if let [
+            TextDeltaOp::Insert {
+                insert: TextInsert::Text(s),
+                format: None,
+            },
+        ] = delta
+        {
+            if s.is_empty() {
+                return Ok(PreparedRichParagraph {
+                    source: Cow::Borrowed(""),
+                    display: None,
+                    spans: PreparedSpans::Empty,
+                    index: TextBiIndex::new(""),
+                    locale,
+                });
+            }
+            let index = TextBiIndex::new(s);
+            return Ok(PreparedRichParagraph {
+                source: Cow::Borrowed(s),
+                display: None,
+                spans: PreparedSpans::One(RichSpan {
+                    source_bytes: 0..s.len(),
+                    source_utf16: 0..index.utf16_len(),
+                    display_bytes: 0..s.len(),
+                    marks: InlineMarkSet::default(),
+                    chip: false,
+                    deleted_reference: false,
+                    link_icon: DocLinkIcon::default(),
+                    mention_state: None,
+                }),
+                index,
+                locale,
+            });
+        }
         let (mut source_bytes, mut nonempty_ops) = (0, 0);
         let mut last_insert = None;
         for op in delta {

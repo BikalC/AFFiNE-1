@@ -10,7 +10,7 @@ pub(super) struct Boundary {
 
 // Leave one byte each for the enum tag and the inline length.
 const INLINE_BMP_SLOTS: usize = 2 * size_of::<Vec<Boundary>>() - 2;
-const MAX_INLINE_BMP_BYTES: usize = 3 * (INLINE_BMP_SLOTS - 1);
+const _: () = assert!(3 * (INLINE_BMP_SLOTS - 1) <= u8::MAX as usize);
 
 #[inline(always)]
 fn inline_bytes(len: u8, bytes: &[u8; INLINE_BMP_SLOTS]) -> &[u8] {
@@ -36,23 +36,64 @@ enum BiIndexInner {
 }
 
 #[inline]
-fn is_single_bmp_grapheme(ch: char) -> bool {
+fn is_single_bmp_grapheme_scalar(cp: u32) -> bool {
     // Unicode 17.0: these scalars have Grapheme_Cluster_Break=Other, except for TAB and LF.
     // They have neither Indic_Conjunct_Break nor Extended_Pictographic properties.
     // In UAX #29, GB4 and GB5 split controls, and GB999 splits the remaining pairs.
     matches!(
-        ch,
-        '\t' | '\n' | ' '..='~'
-            | '\u{4e00}'..='\u{9fff}'
-            | '\u{3400}'..='\u{4dbf}'
-            | '\u{3000}'..='\u{3029}'
-            | '\u{3031}'..='\u{303c}'
-            | '\u{303e}'..='\u{303f}'
-            | '\u{3041}'..='\u{3096}'
-            | '\u{30a1}'..='\u{30fa}'
-            | '\u{ff01}'..='\u{ff5e}'
-            | '\u{c0}'..='\u{24f}'
+        cp,
+        0x0009
+            | 0x000a
+            | 0x0020..=0x007e
+            | 0x00b7
+            | 0x00c0..=0x024f
+            | 0x2010..=0x2027
+            | 0x3000..=0x3029
+            | 0x3031..=0x303c
+            | 0x303e..=0x303f
+            | 0x3041..=0x3096
+            | 0x30a1..=0x30fa
+            | 0x30fc
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xff01..=0xff5e
     )
+}
+
+#[cfg(test)]
+#[inline]
+fn is_single_bmp_grapheme(ch: char) -> bool {
+    is_single_bmp_grapheme_scalar(u32::from(ch))
+}
+
+/// Returns the UTF-8 byte length of the scalar at `i` when it is a single BMP grapheme.
+/// Caller must pass a valid UTF-8 slice and a character boundary `i < bytes.len()`.
+#[inline(always)]
+fn bmp_char_len(bytes: &[u8], i: usize) -> Option<usize> {
+    let b0 = bytes[i];
+    if b0 < 0x80 {
+        return (b0 == b'\t' || b0 == b'\n' || (0x20..=0x7e).contains(&b0)).then_some(1);
+    }
+    if (0xe5..=0xe9).contains(&b0) {
+        // UTF-8 leading bytes 0xE5..=0xE9 cover U+5000..=U+9FFF, all inside U+4E00..=U+9FFF.
+        return Some(3);
+    }
+    if b0 == 0xe4 && bytes.get(i + 1).is_some_and(|&b1| b1 >= 0xb8) {
+        // UTF-8 0xE4 0xB8..=0xBF covers U+4E00..=U+4FFF, all inside U+4E00..=U+9FFF.
+        return Some(3);
+    }
+    if b0 >= 0xf0 {
+        return None;
+    }
+    if b0 < 0xe0 {
+        let &b1 = bytes.get(i + 1)?;
+        let cp = (u32::from(b0 & 0x1f) << 6) | u32::from(b1 & 0x3f);
+        return is_single_bmp_grapheme_scalar(cp).then_some(2);
+    }
+    let &b1 = bytes.get(i + 1)?;
+    let &b2 = bytes.get(i + 2)?;
+    let cp = (u32::from(b0 & 0x0f) << 12) | (u32::from(b1 & 0x3f) << 6) | u32::from(b2 & 0x3f);
+    is_single_bmp_grapheme_scalar(cp).then_some(3)
 }
 
 #[inline]
@@ -67,8 +108,10 @@ pub struct TextBiIndex(BiIndexInner);
 
 impl TextBiIndex {
     pub fn new(text: &str) -> Self {
-        if text.is_ascii() && !text.as_bytes().windows(2).any(|w| w == b"\r\n") {
-            return Self(BiIndexInner::Ascii { len: text.len() });
+        let bytes = text.as_bytes();
+        if bytes.is_ascii() && (!bytes.contains(&b'\r') || !bytes.windows(2).any(|w| w == b"\r\n"))
+        {
+            return Self(BiIndexInner::Ascii { len: bytes.len() });
         }
         Self::new_bmp(text).unwrap_or_else(|| Self::new_unicode(text))
     }
@@ -76,34 +119,37 @@ impl TextBiIndex {
     #[inline]
     fn new_bmp(text: &str) -> Option<Self> {
         let end = bmp_byte_len(text.len())?;
-        let mut chars = text.char_indices();
-        let mut len = 0;
-        if text.len() <= MAX_INLINE_BMP_BYTES {
-            let mut bytes = [0; INLINE_BMP_SLOTS];
-            for slot in &mut bytes {
-                let Some((byte, ch)) = chars.next() else {
-                    *slot = end as u8;
-                    return Some(Self(BiIndexInner::InlineBmp {
-                        len: len as u8,
-                        bytes,
-                    }));
-                };
-                if !is_single_bmp_grapheme(ch) {
-                    return None;
-                }
-                *slot = byte as u8;
-                len += 1;
+        let src = text.as_bytes();
+        let mut inline = [0u8; INLINE_BMP_SLOTS];
+        let mut i = 0;
+        for (len, slot) in inline[..INLINE_BMP_SLOTS - 1].iter_mut().enumerate() {
+            if i == src.len() {
+                *slot = i as u8;
+                return Some(Self(BiIndexInner::InlineBmp {
+                    len: len as u8,
+                    bytes: inline,
+                }));
             }
+            let step = bmp_char_len(src, i)?;
+            *slot = i as u8;
+            i += step;
+        }
+        if i == src.len() {
+            inline[INLINE_BMP_SLOTS - 1] = i as u8;
+            return Some(Self(BiIndexInner::InlineBmp {
+                len: (INLINE_BMP_SLOTS - 1) as u8,
+                bytes: inline,
+            }));
         }
 
-        for (_, ch) in chars {
-            if !is_single_bmp_grapheme(ch) {
-                return None;
-            }
-            len += 1;
+        // Spill once to the heap and continue from the current byte offset in one pass.
+        let mut bytes = Vec::with_capacity(INLINE_BMP_SLOTS + (src.len() - i) / 3);
+        bytes.extend(inline[..INLINE_BMP_SLOTS - 1].iter().map(|&b| u32::from(b)));
+        while i < src.len() {
+            let step = bmp_char_len(src, i)?;
+            bytes.push(i as u32);
+            i += step;
         }
-        let mut bytes = Vec::with_capacity(len + 1);
-        bytes.extend(text.char_indices().map(|(byte, _)| byte as u32));
         bytes.push(end);
         Some(Self(BiIndexInner::Bmp {
             bytes: bytes.into_boxed_slice(),
@@ -456,9 +502,10 @@ mod tests {
     fn bmp_whitelist_preserves_uax29_boundaries_and_all_index_methods() {
         assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
         let witnesses = [
-            '\t', '\n', ' ', 'A', '~', 'À', '\u{24f}', '\u{3000}', '\u{3029}', '\u{3031}',
-            '\u{303c}', '\u{303e}', '\u{303f}', 'ぁ', 'ゖ', 'ァ', 'ヺ', '㐀', '䶿', '一',
-            '\u{9fff}', '！', '～',
+            '\t', '\n', ' ', 'A', '~', '\u{00b7}', 'À', '\u{24f}', '\u{2010}', '–', '—', '‘', '’',
+            '“', '”', '•', '…', '\u{2027}', '\u{3000}', '\u{3029}', '\u{3031}', '\u{303c}',
+            '\u{303e}', '\u{303f}', 'ぁ', 'ゖ', 'ァ', 'ヺ', 'ー', '㐀', '䶿', '一', '\u{9fff}',
+            '！', '～',
         ];
         let mut text = String::with_capacity(9);
         for ch in (0..=u32::from(char::MAX))
@@ -490,6 +537,23 @@ mod tests {
             text.extend(['中', ch, 'A']);
             assert_unicode_parity(&text);
         }
+
+        // Verify newly whitelisted punctuation against non-BMP, combining, and control boundaries.
+        let added = std::iter::once('\u{00b7}')
+            .chain('\u{2010}'..='\u{2027}')
+            .chain(std::iter::once('\u{30fc}'));
+        let fallback_witnesses = ["\u{200d}", "\u{fe0f}", "\u{0301}", "\r\n", "🇨🇳", "😀", "👨‍👩‍👧‍👦"];
+        for ch in added {
+            for witness in fallback_witnesses {
+                for sample in [format!("{ch}{witness}"), format!("{witness}{ch}")] {
+                    assert!(
+                        matches!(TextBiIndex::new(&sample).0, BiIndexInner::Unicode { .. }),
+                        "{sample:?}"
+                    );
+                    assert_unicode_parity(&sample);
+                }
+            }
+        }
     }
 
     #[test]
@@ -502,15 +566,33 @@ mod tests {
 
         let full = "中".repeat(INLINE_BMP_SLOTS - 1);
         let spill = "日".repeat(INLINE_BMP_SLOTS);
+        let spill_plus_one = "文".repeat(INLINE_BMP_SLOTS + 1);
+        let long_120 = "中文段落标点测试。".repeat(14);
+        let long_300 = "汉".repeat(300);
+        let short_punct = "“中文”‘测试’—省略…间隔·长音ー";
+        let long_punct = format!("{}“引言”—补充…细节·长音ー", "中文段落测试".repeat(10));
         assert!(
             matches!(TextBiIndex::new(&full).0, BiIndexInner::InlineBmp { len, .. } if usize::from(len) == INLINE_BMP_SLOTS - 1)
         );
         assert!(
             matches!(TextBiIndex::new(&spill).0, BiIndexInner::Bmp { ref bytes } if bytes.len() == INLINE_BMP_SLOTS + 1)
         );
+        assert!(matches!(
+            TextBiIndex::new(short_punct).0,
+            BiIndexInner::InlineBmp { .. }
+        ));
+        assert!(matches!(
+            TextBiIndex::new(&long_punct).0,
+            BiIndexInner::Bmp { .. }
+        ));
         for text in [
-            &full,
-            &spill,
+            full.as_str(),
+            spill.as_str(),
+            spill_plus_one.as_str(),
+            long_120.as_str(),
+            long_300.as_str(),
+            short_punct,
+            long_punct.as_str(),
             &"字".repeat(85),
             &format!("{}a", "字".repeat(85)),
             &"段落。ABC".repeat(20),
@@ -523,6 +605,28 @@ mod tests {
             assert!(
                 matches!(TextBiIndex::new(&text).0, BiIndexInner::Bmp { ref bytes } if bytes.last() == Some(&(len as u32)))
             );
+        }
+
+        // Verify the 0xE4..=0xE9 CJK fast-path byte boundaries.
+        for (ch, expect_inline) in [
+            ('\u{4dbf}', true),
+            ('\u{4dc0}', false),
+            ('\u{4dff}', false),
+            ('\u{4e00}', true),
+            ('\u{4fff}', true),
+            ('\u{5000}', true),
+            ('\u{9fff}', true),
+            ('\u{a000}', false),
+        ] {
+            let sample = format!("中{ch}文");
+            let index = TextBiIndex::new(&sample);
+            assert_eq!(
+                matches!(index.0, BiIndexInner::InlineBmp { .. }),
+                expect_inline,
+                "U+{:04X}",
+                u32::from(ch)
+            );
+            assert_unicode_parity(&sample);
         }
 
         for unsupported in [
@@ -538,7 +642,7 @@ mod tests {
             "👩‍💻",
             "〽",
         ] {
-            for prefix in ["中", &full, &"字".repeat(85)] {
+            for prefix in ["中", &full, &spill, &"字".repeat(85)] {
                 let text = format!("{prefix}{unsupported}A");
                 assert!(
                     matches!(TextBiIndex::new(&text).0, BiIndexInner::Unicode { .. }),
