@@ -134,6 +134,17 @@ pub use render::{DatabaseLayoutOutput, DatabasePrim, layout_database_block};
 pub use render_calendar::resolve_calendar_display_month;
 pub use render_types::DatabaseActiveCellLayout;
 pub(crate) use row_icon::row_type_icon;
+/// Open the Table column menu for `column_id`, keeping it open if already targeting it.
+pub fn open_column_menu_at(
+    flow_state: &mut DatabaseFlowState,
+    block_id: &str,
+    data: &blocksuite_playground_doc::read::DatabaseData,
+    column_id: &str,
+) {
+    flow_state.authoring_mut(block_id).column_menu = None;
+    let _ = column_actions::open_column_menu(flow_state, block_id, data, column_id);
+}
+
 pub use row_ops::{
     LaneMenuState, RowMenuAnchor, RowMenuState, open_focused_row_menu, open_row_menu_at,
     resize_calendar_event_day,
@@ -275,8 +286,9 @@ impl DatabaseUiState {
 /// Host-injected view-layer state for all `affine:database` blocks inside a [`crate::block_flow::BlockFlow`].
 #[derive(Debug, Default)]
 pub struct DatabaseFlowState {
-    /// Private, so each change of the state of one block goes through a method that marks
-    /// that block dirty.
+    /// Private, so each layout-affecting change of one block goes through a method that marks
+    /// that block dirty. [`Self::scroll_more_views`] is an intentional exception: it updates
+    /// only the floating overflow-view dropdown scroll offset and does not change block layout.
     ui_states: HashMap<String, DatabaseUiState>,
     /// Ordered row-selection history per block so `navigateRowSelection` anchors on the most
     /// recently added row within its group (`0.27.5` `selection.ts`) without invalidating layout.
@@ -356,8 +368,10 @@ impl DatabaseFlowState {
     }
 
     /// Record a change of `block_id`, so the next layout pass lays that block out again and
-    /// reuses every other block. Every method that changes the view state of one block calls
-    /// this. The host calls it when the layout of a database block reads state the host owns.
+    /// reuses every other block. Every method that changes layout-affecting view state of one
+    /// block calls this; [`Self::scroll_more_views`] intentionally skips it because it only
+    /// updates the floating `"N More"` dropdown scroll offset without changing block layout.
+    /// The host calls it when the layout of a database block reads state the host owns.
     pub fn mark_dirty(&mut self, block_id: &str) {
         self.revision = self.revision.wrapping_add(1);
         if !self.dirty_blocks.contains(block_id) {
@@ -446,6 +460,8 @@ impl DatabaseFlowState {
     }
 
     /// Scroll the Desktop `"N More"` overflow view dropdown vertically within `[0.0, max_px]`.
+    /// Intentionally skips [`Self::mark_dirty`] because only the floating popover overlay reads
+    /// `more_views_scroll_y` and scrolling it does not affect block layout.
     pub fn scroll_more_views(&mut self, block_id: &str, delta_px: f32, max_px: f32) -> bool {
         let entry = self.ui_states.entry(block_id.to_string()).or_default();
         let mut axis = crate::scroll::ScrollAxis::new(entry.more_views_scroll_y, max_px);

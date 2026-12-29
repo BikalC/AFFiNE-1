@@ -2982,11 +2982,17 @@ mod tests {
             })));
             let frame = session.settle();
             session.click(&frame, "overlay.format_toolbar.turn_into");
+            let first_frame = session.frame();
+            let first_menu = element(&first_frame, "overlay.format_toolbar.turn_into_menu").bounds;
             let frame = session.settle();
             maybe_save_evidence(&session, &format!("turn-into-{label}.png"));
 
             let bar = element(&frame, "overlay.format_toolbar").bounds;
             let menu = element(&frame, "overlay.format_toolbar.turn_into_menu").bounds;
+            assert_eq!(
+                first_menu.y, menu.y,
+                "{label}: opening turn_into menu must land at the same y on its first frame ({first_menu:?} vs {menu:?})"
+            );
             assert!(
                 menu.y >= crate::TOPBAR_HEIGHT && menu.y + menu.height <= height as f32,
                 "{label}: menu {menu:?} leaves viewport {width}x{height}"

@@ -564,8 +564,41 @@ mod tests {
             let note = shown.block("note").unwrap();
             let ids: Vec<_> = note.children.iter().map(|node| &*node.id).collect();
             assert_eq!(ids, ["code", "p68", "p69"]);
+
+            // Reversed cross-block Page selection normalizes start/end in preedit_presence_shift
+            // and clears to None once composition is cancelled.
+            view.clear_composition(w, cx);
+            view.select_document_range(
+                DocumentSelection {
+                    anchor: DocPoint::new("p3", 2),
+                    focus: DocPoint::new("p1", 1),
+                },
+                w,
+                cx,
+            );
+            view.replace_and_mark_text_in_range(None, "你好", None, w, cx);
         };
         app.update(|cx| window.update(cx, check).unwrap());
+        platform.windows()[0].request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            window
+                .update(cx, |view, w, cx| {
+                    let shift = view
+                        .preedit_presence_shift()
+                        .expect("active reversed cross-block preedit shift");
+                    assert_eq!(shift.start_block_id.as_ref(), "p1");
+                    assert_eq!(shift.start_offset, 1);
+                    assert_eq!(shift.end_block_id.as_ref(), "p3");
+                    assert_eq!(shift.end_offset, 2);
+                    assert_eq!(shift.preedit_utf16_len, 2);
+                    assert_eq!(shift.hidden_blocks.as_ref(), ["p2", "p3"]);
+
+                    view.clear_composition(w, cx);
+                    assert!(view.preedit_presence_shift().is_none());
+                })
+                .unwrap();
+        });
     }
 
     #[test]

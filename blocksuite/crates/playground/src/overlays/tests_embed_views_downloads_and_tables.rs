@@ -3659,33 +3659,33 @@ mod tests {
         }
     }
 
+    fn table_cell_pt(session: &Session, row: usize, col: usize) -> (f32, f32) {
+        let data = table_data(session);
+        let (rid, cid) = (&data.rows[row].row_id, &data.columns[col].column_id);
+        session.view(|v, _| {
+            let layout = v.flow_layout().unwrap();
+            let block = layout.block("t").unwrap();
+            let hit = block
+                .body
+                .table_cells
+                .iter()
+                .find(|c| &c.row_id == rid && &c.column_id == cid)
+                .unwrap();
+            let geom = v.current_page_geometry(v.window_size.0);
+            (
+                geom.column_x + block.x + hit.rect.x + hit.rect.w * 0.5,
+                v.topbar_height() + block.y + hit.rect.y + hit.rect.h * 0.5 - v.scroll_y,
+            )
+        })
+    }
+
     #[test]
     fn table_axis_bg_submenu_falls_back_inline_in_short_and_narrow_viewports() {
-        let cell_pt = |session: &Session, row: usize, col: usize| -> (f32, f32) {
-            let data = table_data(session);
-            let (rid, cid) = (&data.rows[row].row_id, &data.columns[col].column_id);
-            session.view(|v, _| {
-                let layout = v.flow_layout().unwrap();
-                let block = layout.block("t").unwrap();
-                let hit = block
-                    .body
-                    .table_cells
-                    .iter()
-                    .find(|c| &c.row_id == rid && &c.column_id == cid)
-                    .unwrap();
-                let geom = v.current_page_geometry(v.window_size.0);
-                (
-                    geom.column_x + block.x + hit.rect.x + hit.rect.w * 0.5,
-                    v.topbar_height() + block.y + hit.rect.y + hit.rect.h * 0.5 - v.scroll_y,
-                )
-            })
-        };
-
         // 1. Short viewport (800x240): inline fallback inside scroll clip reaches Yellow.
         let short = open_at(800, 240, PlaygroundOptions::default(), |state| {
             add(home(state), "t", table(&[["a0", "b0"], ["a1", "b1"]]));
         });
-        let (x, y) = cell_pt(&short, 0, 0);
+        let (x, y) = table_cell_pt(&short, 0, 0);
         short.pointer(x, y, false);
         let f = short.settle();
         short.click(&f, "overlay.table_hover.col_pill");
@@ -3753,7 +3753,7 @@ mod tests {
                 add(home(state), "t", table(&[["a0", "b0"], ["a1", "b1"]]));
             },
         );
-        let (x, y) = cell_pt(&narrow, 0, 0);
+        let (x, y) = table_cell_pt(&narrow, 0, 0);
         narrow.pointer(x, y, false);
         let f = narrow.settle();
         narrow.click(&f, "overlay.table_hover.col_pill");
@@ -3792,25 +3792,6 @@ mod tests {
                 add(page, "t", table(&[["a0", "b0"], ["a1", "b1"]]));
             },
         );
-        let cell_pt = |session: &Session, row: usize, col: usize| -> (f32, f32) {
-            let data = table_data(session);
-            let (rid, cid) = (&data.rows[row].row_id, &data.columns[col].column_id);
-            session.view(|v, _| {
-                let layout = v.flow_layout().unwrap();
-                let block = layout.block("t").unwrap();
-                let hit = block
-                    .body
-                    .table_cells
-                    .iter()
-                    .find(|c| &c.row_id == rid && &c.column_id == cid)
-                    .unwrap();
-                let geom = v.current_page_geometry(v.window_size.0);
-                (
-                    geom.column_x + block.x + hit.rect.x + hit.rect.w * 0.5,
-                    v.topbar_height() + block.y + hit.rect.y + hit.rect.h * 0.5 - v.scroll_y,
-                )
-            })
-        };
         let scroll_item_into_view = |session: &Session, mut frame: ui::FrameSnapshot, id: &str| {
             let menu_b = element(&frame, "overlay.table_toolbar.axis_menu").bounds;
             assert!(
@@ -3842,7 +3823,7 @@ mod tests {
         };
 
         // 1. Open col_pill -> expand bg_color -> scroll bg_yellow into menu_bounds ∩ [0, 600] & click.
-        let (x, y) = cell_pt(&mid, 0, 0);
+        let (x, y) = table_cell_pt(&mid, 0, 0);
         mid.pointer(x, y, false);
         let f = mid.settle();
         mid.click(&f, "overlay.table_hover.col_pill");
@@ -3865,7 +3846,7 @@ mod tests {
         );
 
         // 2. Reopen col_pill -> expand bg_color -> scroll delete into menu_bounds ∩ [0, 600] & click.
-        let (x, y) = cell_pt(&mid, 0, 0);
+        let (x, y) = table_cell_pt(&mid, 0, 0);
         mid.pointer(x, y, false);
         let f = mid.settle();
         mid.click(&f, "overlay.table_hover.col_pill");

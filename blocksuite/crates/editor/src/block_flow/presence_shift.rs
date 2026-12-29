@@ -689,4 +689,205 @@ mod tests {
                 .unwrap();
         });
     }
+
+    #[test]
+    fn reversed_cross_block_preedit_shifts_survivor_caret_and_restores_on_cancel() {
+        let rich = |text: &str| RichText {
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(text.into()),
+                format: None,
+            }],
+            plain: text.into(),
+        };
+        let para = |id: &str, text: &str| BlockNode {
+            id: id.into(),
+            flavour: "affine:paragraph".into(),
+            version: Some(1),
+            content: BlockContent::Paragraph {
+                kind: ParagraphType::Text,
+                text: rich(text),
+                collapsed: false,
+                text_align: None,
+            },
+            props: Default::default(),
+            children: vec![],
+        };
+        let mut page = large_page();
+        page.root.as_mut().unwrap().children[0].children = vec![
+            para("p0", "Lead paragraph text"),
+            para("p1", "Start survivor line"),
+            para("p2", "Middle hidden line"),
+            para("p3", "Tail suffix stays"),
+        ];
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let palette = PlaygroundTheme::Light.palette();
+                    let base_layout = layout_with_preedit(&page, window, None);
+
+                    // Local reversed cross-block Page selection (p3@4 -> p1@6), normalized to
+                    // start=(p1, 6) .. end=(p3, 4), replaced by "你好" (2 UTF-16 code units).
+                    let preedit_text = "你好";
+                    let cross_preedit = TextPreedit {
+                        block_id: "p1".into(),
+                        text: rich(&format!("Start {preedit_text} suffix stays")),
+                        hidden_blocks: vec!["p2".into(), "p3".into()],
+                    };
+                    let cross_layout = layout_with_preedit(&page, window, Some(&cross_preedit));
+                    let cross_shift = PreeditPresenceShift {
+                        start_block_id: Cow::Borrowed("p1"),
+                        start_offset: 6,
+                        end_block_id: Cow::Borrowed("p3"),
+                        end_offset: 4,
+                        preedit_utf16_len: preedit_text.encode_utf16().count(),
+                        hidden_blocks: Cow::Borrowed(&cross_preedit.hidden_blocks),
+                    };
+
+                    // (name, doc_selection, expected_shifted_selection_on_cross_layout, expect_caret_moved)
+                    let cases = [
+                        (
+                            "survivor_caret_before_preedit_stays_in_place",
+                            single_sel("p1", 3, 0, false),
+                            single_sel("p1", 3, 0, false),
+                            false,
+                        ),
+                        (
+                            "survivor_caret_at_preedit_start_shifts_past_preedit",
+                            single_sel("p1", 6, 0, false),
+                            single_sel("p1", 8, 0, false),
+                            true,
+                        ),
+                        (
+                            "survivor_caret_in_replaced_suffix_clamps_to_preedit_end",
+                            single_sel("p1", 12, 0, false),
+                            single_sel("p1", 8, 0, false),
+                            true,
+                        ),
+                        (
+                            "end_block_tail_caret_shifts_into_survivor_block",
+                            single_sel("p3", 5, 0, false),
+                            single_sel("p1", 9, 0, false),
+                            true,
+                        ),
+                        (
+                            "reversed_cross_block_selection_from_p1_to_p3_tail",
+                            multi_sel(("p1", 2, 17), ("p3", 0, 11), true),
+                            single_sel("p1", 2, 13, true),
+                            false,
+                        ),
+                        (
+                            "reversed_cross_block_selection_from_p1_at_start_shifts_caret",
+                            multi_sel(("p1", 6, 13), ("p3", 0, 11), true),
+                            single_sel("p1", 8, 7, true),
+                            true,
+                        ),
+                        (
+                            "reversed_cross_block_selection_from_p0_to_p3_tail",
+                            multi_sel(("p0", 5, 14), ("p3", 0, 11), true),
+                            multi_sel(("p0", 5, 14), ("p1", 0, 15), true),
+                            false,
+                        ),
+                    ];
+
+                    for (idx, (name, doc_sel, expected_sel, expect_caret_moved)) in
+                        cases.into_iter().enumerate()
+                    {
+                        assert_eq!(
+                            cross_shift.map_selection(&doc_sel).as_ref(),
+                            &expected_sel,
+                            "{name}: shifted selection coordinates"
+                        );
+                        let peer = RemotePresence {
+                            client_id: (idx + 10) as u64,
+                            name: format!("Peer{idx}"),
+                            color: palette.brand,
+                            selection: Some(doc_sel),
+                            blocks: vec![],
+                        };
+                        let before_marks = base_layout.presence_marks(
+                            std::slice::from_ref(&peer),
+                            None,
+                            &palette,
+                            window,
+                        );
+                        assert_eq!(before_marks.len(), 1, "{name}: before count");
+                        assert!(
+                            before_marks[0].caret_location().is_some(),
+                            "{name}: before caret must exist"
+                        );
+                        let during_marks = cross_layout.presence_marks(
+                            std::slice::from_ref(&peer),
+                            Some(&cross_shift),
+                            &palette,
+                            window,
+                        );
+                        let direct_peer = RemotePresence {
+                            selection: Some(expected_sel),
+                            ..peer.clone()
+                        };
+                        let expected_during = cross_layout.presence_marks(
+                            std::slice::from_ref(&direct_peer),
+                            None,
+                            &palette,
+                            window,
+                        );
+                        assert_eq!(during_marks.len(), 1, "{name}: during count");
+                        assert_eq!(
+                            during_marks[0].highlights, expected_during[0].highlights,
+                            "{name}: during highlights"
+                        );
+                        assert_eq!(
+                            during_marks[0].caret_location(),
+                            expected_during[0].caret_location(),
+                            "{name}: during caret location"
+                        );
+                        if expect_caret_moved {
+                            assert_ne!(
+                                during_marks[0].caret_location(),
+                                before_marks[0].caret_location(),
+                                "{name}: caret must move during preedit"
+                            );
+                        } else {
+                            assert_eq!(
+                                during_marks[0].caret_location(),
+                                before_marks[0].caret_location(),
+                                "{name}: caret before preedit must stay fixed"
+                            );
+                        }
+
+                        // Cancel restores the base layout with no preedit shift, returning
+                        // highlights and carets to their exact original positions.
+                        let after_cancel_marks = base_layout.presence_marks(
+                            std::slice::from_ref(&peer),
+                            None,
+                            &palette,
+                            window,
+                        );
+                        assert_eq!(
+                            after_cancel_marks.len(),
+                            before_marks.len(),
+                            "{name}: cancel count"
+                        );
+                        assert_eq!(
+                            after_cancel_marks[0].highlights, before_marks[0].highlights,
+                            "{name}: cancel highlights"
+                        );
+                        assert_eq!(
+                            after_cancel_marks[0].caret_location(),
+                            before_marks[0].caret_location(),
+                            "{name}: cancel caret location"
+                        );
+                    }
+                })
+                .unwrap();
+        });
+    }
 }

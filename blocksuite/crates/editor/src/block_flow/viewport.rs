@@ -50,6 +50,13 @@ pub struct PresenceMark {
     caret: Option<PresenceCaret>,
 }
 
+#[cfg(test)]
+impl PresenceMark {
+    pub(super) fn caret_location(&self) -> Option<(&str, FlowRect)> {
+        self.caret.as_ref().map(|c| (c.block_id.as_str(), c.rect))
+    }
+}
+
 struct PresenceCaret {
     block_id: String,
     rect: FlowRect,

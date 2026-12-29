@@ -54,66 +54,55 @@ impl PlaygroundView {
         self.finish_inline_targets(InlineTargetEnd::CommitPreedit, Some(window), Some(cx));
         self.clear_body_selection(window, cx);
         self.dismiss_all_database_authoring(Some(&block_id), cx);
-        let (row_id, group, bucket_key, anchor) = match target {
+        match target {
             DatabaseContextTarget::CalendarEvent => {
                 cx.notify();
                 return true;
             }
             DatabaseContextTarget::TableColumnHeader { column_id } => {
+                let Some(db) = self
+                    .snapshot
+                    .as_deref()
+                    .and_then(|snap| super::snapshot_database(snap, &block_id))
+                else {
+                    return false;
+                };
                 let _ = self.flow.database_state.close_more_views(&block_id);
-                let opened = self.snapshot.as_deref().and_then(|snap| {
-                    super::snapshot_database(snap, &block_id).map(|db| {
-                        let rename_draft = db
-                            .columns
-                            .iter()
-                            .find(|c| c.id == column_id)
-                            .map(|c| c.name.clone())
-                            .unwrap_or_else(|| "Title".to_string());
-                        let auth = self.flow.database_state.authoring_mut(&block_id);
-                        auth.dismiss_popovers();
-                        auth.column_menu = Some(database::ColumnMenuState {
-                            column_id,
-                            rename_draft,
-                            type_submenu_open: false,
-                        });
-                    })
-                });
-                if opened.is_some() {
-                    self.sync_database_authoring_input(Some(window), cx);
-                    self.overlays.hide_hover();
-                    self.clear_database_hover(cx);
-                    self.editor_focus.focus(window, cx);
-                    cx.notify();
-                    return true;
-                }
-                return false;
+                database::open_column_menu_at(
+                    &mut self.flow.database_state,
+                    &block_id,
+                    &db,
+                    &column_id,
+                );
             }
-            DatabaseContextTarget::TableRow { row_id, column_id } => (
-                row_id,
-                self.table_group_at(&block_id, local_y),
-                None,
-                RowMenuAnchor::Cell(column_id),
-            ),
+            DatabaseContextTarget::TableRow { row_id, column_id } => {
+                let group = self.table_group_at(&block_id, local_y);
+                let _ = self.flow.database_state.close_more_views(&block_id);
+                database::open_row_menu_at(
+                    &mut self.flow.database_state,
+                    &block_id,
+                    &row_id,
+                    group.as_deref(),
+                    None,
+                    RowMenuAnchor::Cell(column_id),
+                );
+            }
             DatabaseContextTarget::KanbanCard {
                 row_id,
                 bucket_key,
                 column_id,
-            } => (
-                row_id,
-                None,
-                Some(bucket_key),
-                column_id.map_or(RowMenuAnchor::Card, RowMenuAnchor::Cell),
-            ),
-        };
-        let _ = self.flow.database_state.close_more_views(&block_id);
-        database::open_row_menu_at(
-            &mut self.flow.database_state,
-            &block_id,
-            &row_id,
-            group.as_deref(),
-            bucket_key.as_deref(),
-            anchor,
-        );
+            } => {
+                let _ = self.flow.database_state.close_more_views(&block_id);
+                database::open_row_menu_at(
+                    &mut self.flow.database_state,
+                    &block_id,
+                    &row_id,
+                    None,
+                    Some(&bucket_key),
+                    column_id.map_or(RowMenuAnchor::Card, RowMenuAnchor::Cell),
+                );
+            }
+        }
         self.sync_database_authoring_input(Some(window), cx);
         self.overlays.hide_hover();
         self.clear_database_hover(cx);
