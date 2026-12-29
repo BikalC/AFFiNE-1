@@ -420,6 +420,24 @@ impl LaidOutRichParagraph {
         self.line_height
     }
 
+    /// Return the shared text of the shaped line when this paragraph has a single non-math
+    /// fragment covering `expected` verbatim, avoiding a duplicate heap allocation.
+    pub fn shared_full_text(&self, expected: &str) -> Option<ui::SharedString> {
+        let [line] = self.lines.as_ref() else {
+            return None;
+        };
+        let [frag] = line.fragments.as_ref() else {
+            return None;
+        };
+        if frag.math.is_none()
+            && frag.bytes == (0..expected.len())
+            && frag.shaped.text.as_ref() == expected
+        {
+            return Some(frag.shaped.text.clone());
+        }
+        None
+    }
+
     /// Append the shaped text, including the displayed labels of inline references.
     pub(crate) fn append_accessibility_text(&self, text: &mut String) {
         let mut prev_end = None;

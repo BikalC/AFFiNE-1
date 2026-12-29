@@ -446,7 +446,7 @@ impl super::FlowPass<'_> {
                 height,
                 margin_top: CARD_BLOCK_MARGIN,
                 margin_bottom: CARD_BLOCK_MARGIN,
-                plain: placeholder.to_string(),
+                plain: ui::SharedString::new_static(placeholder),
                 prims: vec![Prim::Text {
                     x: pad_x,
                     y: text_y,
@@ -483,7 +483,7 @@ impl super::FlowPass<'_> {
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
                     margin_bottom: CARD_BLOCK_MARGIN,
-                    plain: latex.to_string(),
+                    plain: ui::SharedString::from(latex),
                     prims: vec![Prim::Image {
                         rect: FlowRect::new(img_x, img_y, img_w, img_h),
                         image: math.image,
@@ -515,7 +515,7 @@ impl super::FlowPass<'_> {
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
                     margin_bottom: CARD_BLOCK_MARGIN,
-                    plain: error.to_string(),
+                    plain: ui::SharedString::new_static(error),
                     prims: vec![Prim::Text {
                         x: pad_x,
                         y: text_y,
@@ -548,7 +548,7 @@ impl super::FlowPass<'_> {
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
                     margin_bottom: CARD_BLOCK_MARGIN,
-                    plain: latex.to_string(),
+                    plain: ui::SharedString::from(latex),
                     prims: vec![Prim::Text {
                         x: pad_x,
                         y: text_y,
@@ -606,7 +606,7 @@ impl super::FlowPass<'_> {
             height,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: format!("[{label}]"),
+            plain: format!("[{label}]").into(),
             prims: vec![
                 Prim::Quad {
                     rect: FlowRect::new(0.0, 0.0, width, height),

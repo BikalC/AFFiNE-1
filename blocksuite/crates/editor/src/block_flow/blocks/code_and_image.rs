@@ -188,25 +188,27 @@ impl FlowPass<'_> {
             }
         }
 
+        let flow_layout = FlowTextLayout::Plain(Rc::new(InlineLayout {
+            pieces: code_pieces,
+            line_count: line_offset,
+            line_height,
+            width: code_width,
+            baseline: code_baseline,
+            align: InlineAlign::Left,
+        }));
+        let plain = flow_layout.shared_plain(text);
         let mut body = BlockBody {
             kind: FlowKind::Code,
             width,
             height,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: text.to_string(),
+            plain,
             prims,
             text: Some(FlowText {
                 x: code_x,
                 y: pad_y,
-                layout: FlowTextLayout::Plain(Rc::new(InlineLayout {
-                    pieces: code_pieces,
-                    line_count: line_offset,
-                    line_height,
-                    width: code_width,
-                    baseline: code_baseline,
-                    align: InlineAlign::Left,
-                })),
+                layout: flow_layout,
                 plain_utf16_len: crate::inline_input::utf16_len(text),
             }),
             prefix: None,
@@ -250,7 +252,7 @@ impl FlowPass<'_> {
             Some(ImageSlot::Ready(image)) => {
                 (w, h) = image_box_size(image_width, image_height, natural, width);
                 let x = align_x(w);
-                plain = caption.to_string();
+                plain = ui::SharedString::from(caption);
                 prims.push(Prim::Image {
                     rect: FlowRect::new(x, 0.0, w, h),
                     image: image.clone(),
@@ -263,7 +265,7 @@ impl FlowPass<'_> {
                 w = width;
                 h = 78.0;
                 let msg = Key::EditorImageLoadingFailed.t(self.input.locale);
-                plain = msg.to_string();
+                plain = ui::SharedString::new_static(msg);
                 prims.push(Prim::Quad {
                     rect: FlowRect::new(0.0, 0.0, w, h),
                     fill: Some(self.palette.background_secondary),
@@ -314,7 +316,7 @@ impl FlowPass<'_> {
                     Key::EditorCommonLoading.t(locale),
                 ];
                 let status = wordings[0];
-                plain = status.to_string();
+                plain = ui::SharedString::new_static(status);
                 prims.push(Prim::Quad {
                     rect: FlowRect::new(x, 0.0, w, h),
                     fill: Some(self.palette.background_secondary),

@@ -9,7 +9,7 @@ use blocksuite_playground_doc::{
     read::{PageSnapshot, TextAlign as BlockAlign},
     schema::{ListType, ParagraphType},
 };
-use ui::{point, px};
+use ui::{SharedString, point, px};
 
 use crate::rich_text::{CaretPosition, LaidOutRichParagraph, WrapAffinity};
 use crate::theme::PlaygroundTheme;
@@ -173,6 +173,22 @@ impl FlowTextLayout {
             Self::Rich(layout) => layout.ink_extent(glyphs),
             Self::Plain(layout) => layout.ink_extent(glyphs),
         }
+    }
+
+    pub(super) fn shared_plain(&self, expected: &str) -> SharedString {
+        if expected.is_empty() {
+            return SharedString::new_static("");
+        }
+        match self {
+            Self::Rich(layout) => layout.shared_full_text(expected),
+            Self::Plain(layout) => match layout.pieces.as_slice() {
+                [piece] if piece.shaped.text.as_ref() == expected => {
+                    Some(piece.shaped.text.clone())
+                }
+                _ => None,
+            },
+        }
+        .unwrap_or_else(|| SharedString::from(expected))
     }
 
     pub(super) fn prim(&self, x: f32, y: f32) -> Prim {
@@ -455,7 +471,7 @@ pub struct BlockBody {
     pub margin_top: f32,
     pub margin_bottom: f32,
     /// Plain text recorded on the block's element snapshot.
-    pub plain: String,
+    pub plain: SharedString,
     pub text: Option<FlowText>,
     /// Box of the list prefix (bullet, number, checkbox or toggle), if the block has one.
     pub prefix: Option<FlowRect>,
@@ -796,7 +812,7 @@ mod tests {
                 height,
                 margin_top: 0.0,
                 margin_bottom: 0.0,
-                plain: String::new(),
+                plain: super::SharedString::new_static(""),
                 text: None,
                 prefix: None,
                 code_scroll: None,
@@ -836,5 +852,289 @@ mod tests {
                 assert_eq!(cells.in_band(top, bottom), 0..0, "{label}: {top}..{bottom}");
             }
         }
+    }
+
+    #[test]
+    fn block_body_plain_shares_single_fragment_storage_and_falls_back_cleanly() {
+        use std::collections::{BTreeMap, HashMap};
+
+        use blocksuite_playground_doc::{
+            read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText},
+            schema::ListType,
+        };
+        use ui::{
+            AppContext as _, Application, Bounds, Direction, HeadlessPlatform, WindowBounds,
+            WindowOptions, point, px, size,
+        };
+        use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+        use super::FlowTextLayout;
+        use crate::{
+            block_flow::{BlockFlow, FlowInput, FormFactor},
+            theme::{PlaygroundTheme, register_bundled_fonts},
+        };
+
+        assert_eq!(std::mem::size_of::<ui::SharedString>(), 24);
+        assert!(std::mem::size_of::<BlockBody>() <= 176);
+
+        // Exceed the 23-byte inline SmolStr threshold so heap Arc<str> pointer sharing is observable.
+        const LONG_SINGLE: &str = "Single-line paragraph text exceeding SmolStr inline threshold";
+        const LONG_TITLE: &str = "DocumentTitleExceeding23Byte";
+        const WRAPPED_TEXT: &str = "This paragraph is intentionally long enough to wrap across multiple visual lines inside the narrow 220px layout column.";
+        const STYLED_SINGLE_PLAIN: &str = "Bold prefix and plain suffix exceeding inline threshold";
+        const INLINE_CODE_PLAIN: &str = "Prefix code and suffix exceeding inline threshold";
+        const MATH_PLAIN: &str = "Formula:   and trailing text exceeding inline threshold";
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(move |cx| {
+            register_bundled_fonts(cx).expect("fonts");
+            let _ = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let plain_rich = |s: &str| RichText {
+                        plain: s.into(),
+                        delta: vec![TextDeltaOp::Insert {
+                            insert: TextInsert::Text(s.into()),
+                            format: None,
+                        }],
+                    };
+                    let mut bold = TextAttributes::new();
+                    bold.insert("bold".into(), Any::True);
+                    let styled_single = RichText {
+                        plain: STYLED_SINGLE_PLAIN.into(),
+                        delta: vec![
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text("Bold prefix".into()),
+                                format: Some(bold),
+                            },
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text(
+                                    " and plain suffix exceeding inline threshold".into(),
+                                ),
+                                format: None,
+                            },
+                        ],
+                    };
+                    let mut code = TextAttributes::new();
+                    code.insert("code".into(), Any::True);
+                    let inline_code = RichText {
+                        plain: INLINE_CODE_PLAIN.into(),
+                        delta: vec![
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text("Prefix ".into()),
+                                format: None,
+                            },
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text("code".into()),
+                                format: Some(code),
+                            },
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text(
+                                    " and suffix exceeding inline threshold".into(),
+                                ),
+                                format: None,
+                            },
+                        ],
+                    };
+                    let mut latex = TextAttributes::new();
+                    latex.insert("latex".into(), Any::String("x^2 + y^2".into()));
+                    let inline_math = RichText {
+                        plain: MATH_PLAIN.into(),
+                        delta: vec![
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text("Formula: ".into()),
+                                format: None,
+                            },
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text(" ".into()),
+                                format: Some(latex),
+                            },
+                            TextDeltaOp::Insert {
+                                insert: TextInsert::Text(
+                                    " and trailing text exceeding inline threshold".into(),
+                                ),
+                                format: None,
+                            },
+                        ],
+                    };
+                    let para = |id: &str, text: RichText| BlockNode {
+                        id: id.into(),
+                        flavour: "affine:paragraph".into(),
+                        version: None,
+                        content: BlockContent::Paragraph {
+                            kind: ParagraphType::Text,
+                            text,
+                            collapsed: false,
+                            text_align: None,
+                        },
+                        props: BTreeMap::new(),
+                        children: Vec::new(),
+                    };
+                    let note = |children: Vec<BlockNode>| BlockNode {
+                        id: "note".into(),
+                        flavour: "affine:note".into(),
+                        version: None,
+                        content: BlockContent::Note {
+                            display_mode: NoteDisplayMode::Both,
+                            xywh: String::new(),
+                            background: serde_json::Value::Null,
+                            hidden: false,
+                        },
+                        props: BTreeMap::new(),
+                        children,
+                    };
+                    let make_snap =
+                        |doc_id: &str, title: RichText, children: Vec<BlockNode>| PageSnapshot {
+                            doc_id: doc_id.into(),
+                            surface_ref_registration: Default::default(),
+                            root: Some(BlockNode {
+                                id: "root".into(),
+                                flavour: "affine:page".into(),
+                                version: None,
+                                content: BlockContent::Page { title },
+                                props: BTreeMap::new(),
+                                children: vec![note(children)],
+                            }),
+                            detached: Vec::new(),
+                            lookup: Default::default(),
+                        };
+                    let snapshot = make_snap(
+                        "shared-plain-test",
+                        plain_rich(LONG_TITLE),
+                        vec![
+                            para("single-para", plain_rich(LONG_SINGLE)),
+                            BlockNode {
+                                id: "single-list".into(),
+                                flavour: "affine:list".into(),
+                                version: None,
+                                content: BlockContent::List {
+                                    kind: ListType::Bulleted,
+                                    checked: false,
+                                    collapsed: false,
+                                    text: plain_rich(LONG_SINGLE),
+                                    order: None,
+                                    numbered_index: None,
+                                    text_align: None,
+                                },
+                                props: BTreeMap::new(),
+                                children: Vec::new(),
+                            },
+                            para("empty-para", RichText::default()),
+                            para("styled-single", styled_single),
+                            para("inline-code", inline_code),
+                            para("inline-math", inline_math),
+                        ],
+                    );
+                    let titles = BTreeMap::new();
+                    let images = HashMap::new();
+                    let mut flow = BlockFlow::new();
+                    let layout_for = |flow: &mut BlockFlow, snap: &PageSnapshot, width: f32| {
+                        flow.layout(
+                            &FlowInput {
+                                typography: None,
+                                snapshot: snap,
+                                width,
+                                theme: PlaygroundTheme::Light,
+                                page_titles: &titles,
+                                images: &images,
+                                pdf_previews: None,
+                                doc_directory: None,
+                                equation_draft: None,
+                                env_rev: 0,
+                                direction: Direction::Ltr,
+                                locale: ui_i18n::Locale::En,
+                                form_factor: FormFactor::Desktop,
+                                default_code_line_numbers: None,
+                                utc_offset_minutes: 0,
+                                utc_offset_at: None,
+                            },
+                            window,
+                        )
+                    };
+                    let wide = layout_for(&mut flow, &snapshot, 900.0);
+
+                    // Single-line, single-fragment paragraphs and lists share shaped text storage.
+                    for (id, expected) in [
+                        ("single-para", LONG_SINGLE),
+                        ("single-list", LONG_SINGLE),
+                        ("styled-single", STYLED_SINGLE_PLAIN),
+                    ] {
+                        let body = &wide.block(id).expect(id).body;
+                        assert_eq!(body.plain.as_str(), expected, "{id}");
+                        let FlowTextLayout::Rich(rich) = &body.text.as_ref().expect(id).layout
+                        else {
+                            panic!("{id}: expected rich layout");
+                        };
+                        let shared = rich
+                            .shared_full_text(expected)
+                            .expect("single-fragment rich paragraph should expose shared text");
+                        assert!(
+                            std::ptr::eq(body.plain.as_ptr(), shared.as_ptr()),
+                            "{id}: BlockBody.plain should share ShapedLine.text heap storage"
+                        );
+                    }
+
+                    // Single-piece title shares InlineLayout piece storage.
+                    let title_body = &wide.block("root").expect("title").body;
+                    assert_eq!(title_body.plain.as_str(), LONG_TITLE);
+                    let FlowTextLayout::Plain(title_plain) =
+                        &title_body.text.as_ref().unwrap().layout
+                    else {
+                        panic!("expected plain title layout");
+                    };
+                    assert_eq!(title_plain.pieces.len(), 1);
+                    assert!(
+                        std::ptr::eq(
+                            title_body.plain.as_ptr(),
+                            title_plain.pieces[0].shaped.text.as_ptr()
+                        ),
+                        "title BlockBody.plain should share InlinePiece.shaped.text storage"
+                    );
+
+                    // Empty, inline-code, and inline-math paragraphs preserve exact plain text.
+                    assert_eq!(wide.block("empty-para").unwrap().body.plain.as_str(), "");
+                    for (id, expected) in [
+                        ("inline-code", INLINE_CODE_PLAIN),
+                        ("inline-math", MATH_PLAIN),
+                    ] {
+                        let body = &wide.block(id).expect(id).body;
+                        assert_eq!(body.plain.as_str(), expected, "{id}");
+                        let FlowTextLayout::Rich(rich) = &body.text.as_ref().expect(id).layout
+                        else {
+                            panic!("{id}: expected rich layout");
+                        };
+                        assert!(rich.shared_full_text(expected).is_none(), "{id}");
+                    }
+
+                    // Multi-line wrapped paragraph falls back cleanly and preserves exact text.
+                    let wrapped_snap = make_snap(
+                        "shared-plain-wrap",
+                        RichText::default(),
+                        vec![para("wrapped", plain_rich(WRAPPED_TEXT))],
+                    );
+                    let narrow = layout_for(&mut flow, &wrapped_snap, 220.0);
+                    let wrapped_body = &narrow.block("wrapped").expect("wrapped").body;
+                    assert_eq!(wrapped_body.plain.as_str(), WRAPPED_TEXT);
+                    let FlowTextLayout::Rich(rich) = &wrapped_body.text.as_ref().unwrap().layout
+                    else {
+                        panic!("expected rich layout");
+                    };
+                    assert!(
+                        rich.lines().len() >= 2,
+                        "expected wrapped multi-line layout"
+                    );
+                    assert!(rich.shared_full_text(WRAPPED_TEXT).is_none());
+
+                    cx.new(|_| ui::Empty)
+                },
+            );
+        });
+        drop(app);
     }
 }

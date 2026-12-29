@@ -255,7 +255,7 @@ impl FlowPass<'_> {
             height: card_h,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: display_title.to_string(),
+            plain: ui::SharedString::from(display_title),
             prims,
             text: None,
             prefix: None,

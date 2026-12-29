@@ -277,9 +277,9 @@ impl FlowPass<'_> {
                 0.0
             },
             plain: match (has_icon, title_trimmed.is_empty()) {
-                (true, true) => icon_trimmed.to_string(),
-                (true, false) => format!("{icon_trimmed} {title_trimmed}"),
-                (false, _) => title_trimmed.to_string(),
+                (true, true) => ui::SharedString::from(icon_trimmed),
+                (true, false) => format!("{icon_trimmed} {title_trimmed}").into(),
+                (false, _) => ui::SharedString::from(title_trimmed),
             },
             prims,
             text: None,

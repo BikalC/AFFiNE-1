@@ -126,7 +126,7 @@ impl Overlays {
                 page_id, caption, ..
             } => {
                 let title = if !flow_block.body.plain.is_empty() {
-                    flow_block.body.plain.clone()
+                    flow_block.body.plain.to_string()
                 } else {
                     node.props
                         .get("prop:title")

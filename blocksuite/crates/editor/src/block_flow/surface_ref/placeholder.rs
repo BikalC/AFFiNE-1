@@ -137,7 +137,7 @@ impl FlowPass<'_> {
             height,
             margin_top: 10.0,
             margin_bottom: 10.0,
-            plain: title,
+            plain: title.into(),
             prims,
             text: None,
             prefix: None,

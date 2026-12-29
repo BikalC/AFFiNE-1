@@ -387,14 +387,13 @@ impl FlowPass<'_> {
             initial_x: 0.0,
         });
 
-        plain.shrink_to_fit();
         BlockBody {
             kind: FlowKind::Table,
             width,
             height,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain,
+            plain: plain.into(),
             prims,
             text: None,
             prefix: None,
@@ -513,7 +512,7 @@ impl FlowPass<'_> {
             height: output.height,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: output.plain,
+            plain: output.plain.into(),
             prims,
             text: None,
             prefix: None,

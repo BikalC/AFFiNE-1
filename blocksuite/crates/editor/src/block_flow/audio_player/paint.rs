@@ -492,7 +492,7 @@ impl FlowPass<'_> {
             height: AUDIO_CARD_HEIGHT,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: title.to_string(),
+            plain: ui::SharedString::from(title),
             prims,
             text: None,
             prefix: None,

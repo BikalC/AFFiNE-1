@@ -61,23 +61,25 @@ impl FlowPass<'_> {
             InlineAlign::Left,
             self.window,
         ));
+        let flow_layout = FlowTextLayout::Plain(layout.clone());
+        let plain = flow_layout.shared_plain(text);
         BlockBody {
             kind: FlowKind::Title,
             width,
             height: layout.height(),
             margin_top: spec.margin_top,
             margin_bottom: spec.margin_bottom,
-            plain: text.to_string(),
+            plain,
             prims: vec![Prim::Text {
                 x: 0.0,
                 y: 0.0,
-                layout: layout.clone(),
+                layout,
                 clip: None,
             }],
             text: Some(FlowText {
                 x: 0.0,
                 y: 0.0,
-                layout: FlowTextLayout::Plain(layout),
+                layout: flow_layout,
                 plain_utf16_len: crate::inline_input::utf16_len(text),
             }),
             prefix: None,

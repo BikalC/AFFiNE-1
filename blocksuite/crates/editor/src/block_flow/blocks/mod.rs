@@ -178,7 +178,7 @@ impl FlowPass<'_> {
             height,
             margin_top: spec.margin_top,
             margin_bottom: spec.margin_bottom,
-            plain: text.plain.clone(),
+            plain: layout.shared_plain(&text.plain),
             prims,
             text: Some(FlowText {
                 x: text_x,
@@ -332,7 +332,7 @@ impl FlowPass<'_> {
             height,
             margin_top: spec.margin_top,
             margin_bottom: spec.margin_bottom,
-            plain: text.plain.clone(),
+            plain: layout.shared_plain(&text.plain),
             prims,
             text: Some(FlowText {
                 x: text_x,
@@ -355,7 +355,7 @@ impl FlowPass<'_> {
             height: DIVIDER_HEIGHT,
             margin_top: TYPOGRAPHY.paragraph_space_px,
             margin_bottom: 0.0,
-            plain: String::new(),
+            plain: ui::SharedString::new_static(""),
             prims: vec![Prim::Quad {
                 rect: FlowRect::new(8.0, DIVIDER_HEIGHT / 2.0, (width - 16.0).max(0.0), 1.0),
                 fill: Some(self.palette.divider),

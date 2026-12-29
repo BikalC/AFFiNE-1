@@ -290,7 +290,7 @@ impl FlowPass<'_> {
                     height: total_h,
                     margin_top: CARD_BLOCK_MARGIN,
                     margin_bottom: CARD_BLOCK_MARGIN,
-                    plain: format!("{title} ({page_label})"),
+                    plain: format!("{title} ({page_label})").into(),
                     prims,
                     text: None,
                     prefix: None,
@@ -408,7 +408,7 @@ impl FlowPass<'_> {
                 height: total_h,
                 margin_top: CARD_BLOCK_MARGIN,
                 margin_bottom: CARD_BLOCK_MARGIN,
-                plain: format!("{title} (- / -)"),
+                plain: format!("{title} (- / -)").into(),
                 prims,
                 text: None,
                 prefix: None,
@@ -473,7 +473,7 @@ impl FlowPass<'_> {
             height: card_h,
             margin_top: CARD_BLOCK_MARGIN,
             margin_bottom: CARD_BLOCK_MARGIN,
-            plain: title.to_string(),
+            plain: ui::SharedString::from(title),
             prims: vec![
                 Prim::Quad {
                     rect: FlowRect::new(0.0, 0.0, card_w, card_h),

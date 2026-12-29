@@ -761,7 +761,7 @@ mod tests {
             height,
             margin_top: 0.0,
             margin_bottom: 0.0,
-            plain: String::new(),
+            plain: ui::SharedString::new_static(""),
             text: None,
             prefix: None,
             code_scroll,

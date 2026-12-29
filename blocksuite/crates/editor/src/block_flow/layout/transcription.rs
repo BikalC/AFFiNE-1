@@ -236,7 +236,7 @@ mod tests {
         })
     }
 
-    fn coords(layout: &FlowLayout) -> Vec<(String, f32, f32, String)> {
+    fn coords(layout: &FlowLayout) -> Vec<(String, f32, f32, ui::SharedString)> {
         let row =
             |b: &crate::block_flow::FlowBlock| (b.block_id.clone(), b.x, b.y, b.body.plain.clone());
         layout.blocks.iter().map(row).collect()
