@@ -25,6 +25,7 @@ mod link_modifiers;
 mod name_input;
 mod notifications;
 mod others_and_footer;
+mod resize_clearance;
 mod tree_menu;
 
 use ids::*;
