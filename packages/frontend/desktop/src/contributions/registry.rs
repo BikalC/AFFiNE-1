@@ -13,13 +13,14 @@ use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
-    BoundPaneActions, CornerState, CornerWidget, DocScope, EditorAction, LivePanes, SettingsToggle,
-    ShellConfigure, ShellLocale, ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab,
-    SidebarTabPlacement, StarterBarAction, TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal,
+    BoundPaneActions, CachedSettingsSection, CornerState, CornerWidget, DocScope, EditorAction,
+    LivePanes, SettingsSection, SettingsSectionAnchor, SettingsToggle, ShellConfigure, ShellLocale,
+    ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
+    StarterBarAction, TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal,
     doc_directory::LiveDirectory, editor_actions::AnchoredPanel, render_corner_widget,
 };
 use crate::{
-    DesktopShellView, DocInspectorTab,
+    DesktopModal, DesktopShellView, DocInspectorTab,
     split_view::{DesktopRoute, PaneId},
 };
 
@@ -46,14 +47,22 @@ pub(crate) struct Contributions {
     pub(super) nav_items: Vec<(SidebarNavItem, Vec<NavView>)>,
     /// Optional floating bottom-right workbench widget with its cached workspace view.
     pub(super) corner_widget: Option<(CornerWidget, Option<TabView>)>,
-    pub(super) theme: ShellTheme,
+    pub(crate) theme: ShellTheme,
     pub(crate) locale: ShellLocale,
-    pub(super) server_features: ShellServerFeatures,
+    pub(crate) server_features: ShellServerFeatures,
+    pub(crate) account_server_features: ShellServerFeatures,
     pub(super) server_features_used: Rc<Cell<bool>>,
     pub(crate) actions: Vec<EditorAction>,
     pub(crate) starter_bar_actions: Vec<StarterBarAction>,
     pub(crate) editor_general_toggles: Vec<(u64, SettingsToggle)>,
     pub(super) editor_general_toggle_gen: u64,
+    pub(crate) settings_sections: Vec<(
+        u64,
+        SettingsSectionAnchor,
+        SettingsSection,
+        Option<CachedSettingsSection>,
+    )>,
+    pub(super) settings_section_gen: u64,
     pub(super) actions_revision: u64,
     pub(super) live: Rc<RefCell<LivePanes>>,
     pub(super) live_directory: Rc<RefCell<LiveDirectory>>,
@@ -88,11 +97,14 @@ impl Contributions {
             theme: ShellTheme(cx.new(|_| theme)),
             locale: ShellLocale(cx.new(|_| locale)),
             server_features: ShellServerFeatures::new(cx),
+            account_server_features: ShellServerFeatures::new(cx),
             server_features_used: Rc::default(),
             actions: Vec::new(),
             starter_bar_actions: Vec::new(),
             editor_general_toggles: Vec::new(),
             editor_general_toggle_gen: 0,
+            settings_sections: Vec::new(),
+            settings_section_gen: 0,
             actions_revision: 0,
             live: Default::default(),
             live_directory: Default::default(),
@@ -114,6 +126,7 @@ impl Contributions {
             && self.nav_items.is_empty()
             && self.actions.is_empty()
             && self.starter_bar_actions.is_empty()
+            && self.settings_sections.is_empty()
             && self.corner_widget.is_none()
             && self.panel.is_none()
             && self.confirm.active.is_none()
@@ -175,6 +188,62 @@ impl Contributions {
                 .get(&pane_id)
                 .is_some_and(|pane| pane.scope == *scope)
         })
+    }
+
+    pub(crate) fn clear_settings_section_views(&mut self) {
+        for (_, _, _, cached) in &mut self.settings_sections {
+            *cached = None;
+        }
+    }
+
+    pub(crate) fn clear_settings_section_view(
+        &mut self,
+        reg_gen: u64,
+        anchor: SettingsSectionAnchor,
+        id: &str,
+    ) {
+        if let Some((_, _, _, cached)) = self
+            .settings_sections
+            .iter_mut()
+            .find(|(g, a, section, _)| *g == reg_gen && *a == anchor && section.id == id)
+        {
+            *cached = None;
+        }
+    }
+
+    pub(crate) fn has_settings_section(
+        &self,
+        reg_gen: u64,
+        anchor: SettingsSectionAnchor,
+        id: &str,
+    ) -> bool {
+        self.settings_sections
+            .iter()
+            .any(|(g, a, section, _)| *g == reg_gen && *a == anchor && section.id == id)
+    }
+
+    pub(crate) fn store_settings_section_view(
+        &mut self,
+        reg_gen: u64,
+        anchor: SettingsSectionAnchor,
+        id: &str,
+        open_gen: u64,
+        account: Option<AccountScope>,
+        session_epoch: Option<u64>,
+        view: AnyView,
+    ) {
+        if let Some((_, _, _, cached)) = self
+            .settings_sections
+            .iter_mut()
+            .find(|(g, a, section, _)| *g == reg_gen && *a == anchor && section.id == id)
+        {
+            *cached = Some(CachedSettingsSection::new(
+                open_gen,
+                account,
+                session_epoch,
+                view,
+            ));
+        }
     }
 
     #[cfg(test)]
@@ -469,6 +538,30 @@ impl DesktopShellView {
         self.sync_live_directory();
         if !self.contributions.is_empty() {
             self.sync_live_panes(cx);
+        }
+        if self
+            .contributions
+            .settings_sections
+            .iter()
+            .any(|(_, _, _, cached)| cached.is_some())
+        {
+            if self.state.modal != Some(DesktopModal::Settings) {
+                self.contributions.clear_settings_section_views();
+            } else {
+                let open_gen = self.state.settings_open_gen;
+                let mut sections = std::mem::take(&mut self.contributions.settings_sections);
+                for (_, anchor, section, cached) in &mut sections {
+                    let keep = cached.as_ref().is_some_and(|entry| {
+                        let scope = self.settings_section_scope(*anchor);
+                        entry.matches(open_gen, scope.account(), scope.session_epoch())
+                            && section.shows(&scope, cx)
+                    });
+                    if !keep {
+                        *cached = None;
+                    }
+                }
+                self.contributions.settings_sections = sections;
+            }
         }
         if self.state.split.has_contributed_routes() {
             let active = self.doc_scope("");

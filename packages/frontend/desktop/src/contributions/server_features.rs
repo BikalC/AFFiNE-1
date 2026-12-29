@@ -73,6 +73,23 @@ impl DesktopShellView {
                 cx.notify();
             });
         }
+        if !slots.settings_sections.is_empty() {
+            let active_account = self
+                .cloud
+                .active_scope
+                .as_ref()
+                .filter(|scope| self.cloud.access(scope) == AccountAccess::Active);
+            let account_features = &slots.account_server_features.0;
+            if let Some(next) = account_features
+                .read(cx)
+                .updated(active_account, &self.cloud.servers)
+            {
+                account_features.update(cx, |current, cx| {
+                    *current = next;
+                    cx.notify();
+                });
+            }
+        }
     }
 }
 
