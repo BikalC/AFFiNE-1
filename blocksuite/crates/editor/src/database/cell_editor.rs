@@ -495,6 +495,7 @@ pub(super) fn kanban_active_rich_cell_from_laid(
         super::DatabaseActiveCellLayout {
             rect: cell_rect,
             scrolls_x: true,
+            cell: Some((row_id.into(), column_id.into())),
             rich_hit: Some(crate::block_flow::TableCellHit {
                 row_id: row_id.into(),
                 column_id: column_id.into(),

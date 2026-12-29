@@ -46,6 +46,8 @@ mod tests_inline_and_overflow;
 #[cfg(test)]
 mod tests_inline_and_popovers;
 #[cfg(test)]
+mod tests_kanban_active_cell;
+#[cfg(test)]
 mod tests_kanban_and_richtext;
 #[cfg(test)]
 mod tests_kanban_keyboard;

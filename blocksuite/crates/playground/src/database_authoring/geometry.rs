@@ -295,16 +295,19 @@ impl PlaygroundView {
             } => (row_id.as_str(), column_id.as_str(), false),
             _ => return None,
         };
-        if let Some(hit) = self.flow.database_active_cell_rich(block_id)
-            && hit.row_id == target_row
-            && hit.column_id == target_col
-            && let Some(active) = self.flow.database_active_cell_rect(block_id)
+        if let Some(active) = self
+            .flow
+            .database_active_cell_rect_for(block_id, target_row, target_col)
         {
             return Some(active);
         }
-        let ui_state = self.flow.database_state.ui_state(block_id);
-        if ui_state.is_some_and(|state| state.authoring.kanban_cell_origin.is_some()) {
-            return self.flow.database_active_cell_rect(block_id);
+        if self
+            .flow
+            .database_state
+            .ui_state(block_id)
+            .is_some_and(|state| state.authoring.kanban_cell_origin.is_some())
+        {
+            return None;
         }
         let active_cal_day = self
             .flow
@@ -334,7 +337,7 @@ impl PlaygroundView {
         }) {
             return Some((h.rect, h.scrolls_x));
         }
-        self.flow.database_active_cell_rect(block_id)
+        None
     }
 
     /// Document-space anchor to reveal for an active Page database field.
@@ -352,10 +355,7 @@ impl PlaygroundView {
         } else if matches!(session.target, DatabaseInlineTarget::DatabaseTitle { .. }) {
             self.database_title_local_rect(block_id)?
         } else {
-            self.flow
-                .database_active_cell_rect(block_id)
-                .or_else(|| self.resolve_active_cell_local_rect(session))?
-                .0
+            self.resolve_active_cell_local_rect(session)?.0
         };
         Some(rect.translated(block.x, block.y))
     }
@@ -462,7 +462,9 @@ impl PlaygroundView {
             if let Some((target_row, target_col)) = target_ids
                 && let Some((layout, t)) = self.database_flow_transform(w)
                 && let Some(block) = layout.block(block_id)
-                && let Some((_, scrolls_x)) = self.flow.database_active_cell_rect(block_id)
+                && let Some((_, scrolls_x)) = self
+                    .flow
+                    .database_active_cell_rect_for(block_id, target_row, target_col)
                 && let Some(hit) = self.flow.database_active_cell_rich(block_id)
                 && hit.row_id == target_row
                 && hit.column_id == target_col
@@ -525,10 +527,17 @@ impl PlaygroundView {
         let session = self.database_input.as_ref()?;
         if self.database_record_sheet.is_none() && !session.target.is_popover_field() {
             let block_id = session.target.block_id();
-            if let Some((layout, t)) = self.database_flow_transform(w)
+            if let DatabaseInlineTarget::LiveRichCell {
+                row_id, column_id, ..
+            } = &session.target
+                && let Some((layout, t)) = self.database_flow_transform(w)
                 && let Some(block) = layout.block(block_id)
-                && let Some((_, scrolls_x)) = self.flow.database_active_cell_rect(block_id)
+                && let Some((_, scrolls_x)) = self
+                    .flow
+                    .database_active_cell_rect_for(block_id, row_id, column_id)
                 && let Some(hit) = self.flow.database_active_cell_rich(block_id)
+                && hit.row_id == *row_id
+                && hit.column_id == *column_id
             {
                 let lh = hit.text.line_height();
                 let (cx_off, line) = hit.text.caret(r.start);

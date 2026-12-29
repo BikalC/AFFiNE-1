@@ -25,7 +25,9 @@ impl PlaygroundView {
             .get(&(cell.row_id.clone(), cell.column_id.clone()))?
             .as_i64()?;
         let date = format_database_date(timestamp, self.utc_offset_resolver()(timestamp));
-        let (local, scrolls_x) = self.flow.database_active_cell_rect(block_id)?;
+        let (local, scrolls_x) =
+            self.flow
+                .database_active_cell_rect_for(block_id, &cell.row_id, &cell.column_id)?;
         let full = self.database_local_rect_to_screen(block_id, local, scrolls_x, window)?;
         let visible =
             self.database_clipped_local_rect_to_screen(block_id, local, scrolls_x, window)?;

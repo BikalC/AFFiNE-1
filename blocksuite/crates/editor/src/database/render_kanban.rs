@@ -164,6 +164,7 @@ pub(super) fn render_kanban_view<'a>(
     };
 
     let mut max_lane_h = 110.0_f32;
+    let mut active_claimed = false;
     let mut lane_x = layout.first_x;
     if add_group && ctx.direction.is_rtl() {
         push_add_group_button(ctx, lane_x, top_y, &mut prims, &mut authoring_hits);
@@ -312,6 +313,7 @@ pub(super) fn render_kanban_view<'a>(
                 &mut authoring_hits,
                 &mut popover_anchor,
                 &mut active_cell_rect,
+                &mut active_claimed,
             );
             cy += card_h + CARD_GAP;
         }

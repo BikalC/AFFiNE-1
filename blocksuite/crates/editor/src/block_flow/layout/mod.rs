@@ -50,11 +50,9 @@ pub struct BlockFlow {
     pub database_state: crate::database::DatabaseFlowState,
     /// `affine:code` block ids currently toggled into visual preview mode (zero CRDT writeback).
     pub code_preview_blocks: BTreeSet<String>,
-    /// Non-heading `Paragraph`/`Quote` block ids collapsed strictly in local view state
-    /// (zero CRDT `prop:collapsed` writeback; cleared when switching documents).
+    /// Non-heading `Paragraph`/`Quote` block ids collapsed only in local view state (zero CRDT writeback).
     pub local_collapsed: BTreeSet<String>,
-    /// Collapsed `List` and heading block ids shown open in local view state only
-    /// (zero CRDT `prop:collapsed` writeback), so a jump can show a block below them.
+    /// Collapsed `List`/heading block ids shown open only in local view state (zero CRDT writeback).
     pub local_expanded: BTreeSet<String>,
     /// Currently focused editable `affine:table` block id, if any (`None` when unfocused/readonly).
     pub focused_table_block: Option<String>,
@@ -164,6 +162,18 @@ impl BlockFlow {
             .map(|c| (c.rect, c.scrolls_x))
     }
 
+    /// Block-local `(rect, scrolls_x)` of `block_id`'s active cell for `(row_id, column_id)`.
+    pub fn database_active_cell_rect_for(
+        &self,
+        block_id: &str,
+        row_id: &str,
+        column_id: &str,
+    ) -> Option<(FlowRect, bool)> {
+        let cell = self.database_active_cells.get(block_id)?;
+        let (r, c) = cell.cell.as_ref()?;
+        (r == row_id && c == column_id).then_some((cell.rect, cell.scrolls_x))
+    }
+
     /// Laid-out rich-text geometry (`TableCellHit`) of the active `LiveRichCell` for `block_id`.
     pub fn database_active_cell_rich(&self, block_id: &str) -> Option<&super::body::TableCellHit> {
         self.database_active_cells
@@ -186,14 +196,12 @@ impl BlockFlow {
             .unwrap_or((0.0, 0.0))
     }
 
-    /// Measured horizontal overflow (logical px, `0.0` when not overflowing) of `block_id`'s
-    /// touch view-tab strip from the latest layout pass.
+    /// Measured horizontal overflow (logical px, `0.0` if none) of `block_id`'s touch view-tab strip.
     pub fn database_view_tabs_max_scroll(&self, block_id: &str) -> f32 {
         self.database_view_tabs_metrics(block_id).1
     }
 
-    /// Lay the snapshot out in world space, reusing the body of every block whose content,
-    /// width and theme did not change since the previous pass.
+    /// Lay the snapshot out in world space, reusing unchanged block bodies.
     pub fn layout(&mut self, input: &FlowInput<'_>, window: &Window) -> FlowLayout {
         self.layout_changed(input, window, None)
     }
@@ -295,8 +303,7 @@ impl BlockFlow {
         out
     }
 
-    /// The caller may identify text-only changes since the last pass when the environment
-    /// and topology are identical. All other passes fingerprint each block normally.
+    /// Fast-paths text-only edits when environment/topology are unchanged; otherwise fingerprints blocks.
     pub fn layout_changed(
         &mut self,
         input: &FlowInput<'_>,
@@ -306,8 +313,7 @@ impl BlockFlow {
         self.layout_with_title_slot(input, window, dirty, None, true, None)
     }
 
-    /// Lay out a page with an optional host title slot, which takes space but adds no editable
-    /// block, and with `text_preedit` in one leaf block of this pass only.
+    /// Lay out a page with an optional host title slot and optional `text_preedit` in one leaf block.
     pub fn layout_with_title_slot(
         &mut self,
         input: &FlowInput<'_>,
@@ -389,8 +395,7 @@ impl BlockFlow {
         )
     }
 
-    /// Lay an arbitrary slice of block nodes out in local coordinates (no page title or bottom
-    /// padding), reusing cached block bodies across passes.
+    /// Lay an arbitrary block slice out in local coordinates (no title/bottom padding), reusing bodies.
     pub fn layout_nodes(
         &mut self,
         nodes: &[BlockNode],
@@ -492,8 +497,7 @@ pub(super) fn mark_pass_has_surface_ref() {
     PASS_HAS_SURFACE_REF.set(true);
 }
 
-/// Whether `v` is a whole number that `f32` adds to another such number without rounding:
-/// the sum of two values up to `2^23` stays inside the exact `2^24` range.
+/// Whether `v` is an exact whole number up to `2^23` so adding two stays exact in `f32` (`<= 2^24`).
 pub(super) fn is_exact_f32_int(v: f32) -> bool {
     v.is_finite() && (0.0..=8_388_608.0).contains(&v) && v.fract() == 0.0
 }
@@ -524,9 +528,7 @@ impl<'a> FlowPass<'a> {
         }
     }
 
-    /// Place `nodes` as siblings at horizontal offset `x` within `max_right`, collapsing
-    /// vertical margins. `inherited_align` is the text alignment of the nearest ancestor
-    /// that sets one.
+    /// Place `nodes` as siblings at `x` within `max_right`, collapsing margins with `inherited_align`.
     fn flow(
         &mut self,
         nodes: &[BlockNode],
@@ -752,8 +754,7 @@ impl<'a> FlowPass<'a> {
         ))
     }
 
-    /// Lay out a block's rich text with the shared paragraph engine, at the block's
-    /// typography. A delta the engine rejects falls back to its plain string.
+    /// Lay out a block's rich text with the shared paragraph engine (falling back to plain text).
     pub(super) fn block_text(
         &self,
         text: &RichText,

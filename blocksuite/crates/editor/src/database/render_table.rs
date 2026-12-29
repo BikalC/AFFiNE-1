@@ -598,6 +598,7 @@ fn render_table_row<'a>(
                 *active_cell_rect = Some(DatabaseActiveCellLayout {
                     rect: cell_rect,
                     scrolls_x: true,
+                    cell: Some((row.row_id.clone(), col.id.clone())),
                     rich_hit,
                 });
                 if let Some(table) = &mut accessibility {

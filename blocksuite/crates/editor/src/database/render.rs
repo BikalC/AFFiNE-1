@@ -502,6 +502,7 @@ pub(crate) fn layout_database_block_cached(
                             Some(super::DatabaseActiveCellLayout {
                                 rect: hit.rect,
                                 scrolls_x: false,
+                                cell: Some((ed.row_id.clone(), ed.column_id.clone())),
                                 rich_hit: None,
                             })
                         }
@@ -762,6 +763,7 @@ pub(crate) fn layout_database_block_cached(
             Some(super::DatabaseActiveCellLayout {
                 rect: title_hit_rect,
                 scrolls_x: false,
+                cell: None,
                 rich_hit: None,
             })
         } else {

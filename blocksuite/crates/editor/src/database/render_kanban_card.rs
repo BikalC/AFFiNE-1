@@ -168,6 +168,7 @@ pub(super) fn render_kanban_card<'a>(
     authoring_hits: &mut Vec<DatabaseAuthoringHit>,
     popover_anchor: &mut Option<DatabasePopoverAnchor>,
     active_cell: &mut Option<DatabaseActiveCellLayout>,
+    active_claimed: &mut bool,
 ) -> f32 {
     let inner_x = card_x + CARD_PAD;
     let inner_w = (card_w - 2.0 * CARD_PAD).max(1.0);
@@ -185,13 +186,21 @@ pub(super) fn render_kanban_card<'a>(
     let title_col_id = kanban_title_column_id(ctx.data);
     let title_inner_w = (inner_w - 2.0 * CELL_PAD).max(1.0);
     let auth = &ctx.ui_state.authoring;
-    let active_edit = auth.active_cell.as_ref().filter(|edit| {
-        edit.row_id == row.row_id
-            && auth
-                .kanban_cell_origin
-                .as_deref()
-                .is_none_or(|origin| origin == bucket_key)
-    });
+    let active_edit = if *active_claimed {
+        None
+    } else {
+        let found = auth.active_cell.as_ref().filter(|edit| {
+            edit.row_id == row.row_id
+                && auth
+                    .kanban_cell_origin
+                    .as_deref()
+                    .is_none_or(|origin| origin == bucket_key)
+        });
+        if found.is_some() {
+            *active_claimed = true;
+        }
+        found
+    };
     let title_editing = active_edit.is_some_and(|edit| edit.column_id == title_col_id);
     let title_laid = layout_rich_cell_sized(
         ctx,
@@ -597,11 +606,19 @@ pub(super) fn render_kanban_card<'a>(
                             rect: prop_rect,
                             scrolls_x: true,
                         });
+                        prims.push(DatabasePrim::Quad {
+                            rect: value_rect,
+                            fill: Some(ctx.palette.background),
+                            border: Some(ctx.palette.brand),
+                            radius: 3.0,
+                            dashed: false,
+                        });
                     }
                     if let Some(err) = &ed.error {
                         *active_cell = Some(DatabaseActiveCellLayout {
                             rect: value_rect,
                             scrolls_x: true,
+                            cell: Some((row.row_id.clone(), col_id.clone())),
                             rich_hit: None,
                         });
                         prims.push(
@@ -641,6 +658,7 @@ pub(super) fn render_kanban_card<'a>(
                         *active_cell = Some(DatabaseActiveCellLayout {
                             rect: value_rect,
                             scrolls_x: true,
+                            cell: Some((row.row_id.clone(), col_id.clone())),
                             rich_hit: None,
                         });
                     }
@@ -661,8 +679,13 @@ pub(super) fn render_kanban_card<'a>(
                     ));
                 }
                 if !ctx.mobile_readonly && is_editable_column_type(col_type) {
+                    let hit_rect = if active_property.is_some() && !active_rich_property {
+                        FlowRect::new(inner_x, prop_rect.y, inner_w, this_prop_h)
+                    } else {
+                        prop_rect
+                    };
                     authoring_hits.push(DatabaseAuthoringHit {
-                        rect: prop_rect,
+                        rect: hit_rect,
                         kind: DatabaseAuthoringHitKind::EditCell {
                             row_id: row.row_id.clone(),
                             column_id: col_id.clone(),

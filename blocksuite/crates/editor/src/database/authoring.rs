@@ -587,9 +587,43 @@ pub fn handle_authoring_key(
                                 )
                             })
                             .unwrap_or_default();
+                        let next_origin = if nr != editor.row_id {
+                            view.filter(|v| v.mode == DatabaseViewMode::Kanban)
+                                .and_then(|v| {
+                                    let gb = super::resolve_effective_group_by(v, data)?;
+                                    let buckets = super::group_view_rows_with_titles(
+                                        &ordered_rows,
+                                        v,
+                                        &gb,
+                                        data,
+                                        now_ms as i64,
+                                        offset_at_ms,
+                                        page_titles,
+                                    );
+                                    let matching: Vec<&str> = buckets
+                                        .iter()
+                                        .filter(|b| b.rows.iter().any(|r| r.row_id == nr))
+                                        .map(|b| b.key.as_str())
+                                        .collect();
+                                    if matching.len() > 1 {
+                                        let prev = flow_state
+                                            .state_for(block_id)
+                                            .authoring
+                                            .kanban_cell_origin
+                                            .clone();
+                                        prev.filter(|p| matching.contains(&p.as_str())).or_else(
+                                            || matching.first().copied().map(str::to_string),
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                })
+                        } else {
+                            None
+                        };
                         let auth = flow_state.authoring_mut(block_id);
                         if nr != editor.row_id {
-                            auth.kanban_cell_origin = None;
+                            auth.kanban_cell_origin = next_origin;
                         }
                         auth.active_cell = Some(ActiveCellEditor {
                             row_id: nr,

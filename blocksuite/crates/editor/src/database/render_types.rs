@@ -59,6 +59,7 @@ pub enum DatabasePrim {
 pub struct DatabaseActiveCellLayout {
     pub rect: FlowRect,
     pub scrolls_x: bool,
+    pub cell: Option<(String, String)>,
     pub rich_hit: Option<TableCellHit>,
 }
 

@@ -37,7 +37,21 @@ impl PlaygroundView {
         if session.target.is_inline_search() {
             return self.paint_inline_search_elements(layout, v, palette, caret_alpha, window);
         }
-        let Some((cell_rect, scrolls_x)) = self.flow.database_active_cell_rect(block_id) else {
+        let active_rect = match &session.target {
+            DatabaseInlineTarget::LiveRichCell {
+                row_id, column_id, ..
+            }
+            | DatabaseInlineTarget::ScalarCell {
+                row_id, column_id, ..
+            } => self
+                .flow
+                .database_active_cell_rect_for(block_id, row_id, column_id),
+            DatabaseInlineTarget::DatabaseTitle { .. } => {
+                self.flow.database_active_cell_rect(block_id)
+            }
+            _ => None,
+        };
+        let Some((cell_rect, scrolls_x)) = active_rect else {
             return out;
         };
         let scroll_x = if scrolls_x {
