@@ -7,7 +7,11 @@ mod linked_doc;
 #[cfg(test)]
 mod tests;
 
-use blocksuite_playground_doc::{DocResult, read::TextAlign as BlockAlign, schema::BlockSpec};
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{BlockContent, PageSnapshot, RichText, TextAlign as BlockAlign},
+    schema::BlockSpec,
+};
 use ui::{Context, Window};
 use y_octo::{Any, SessionValue, TextAttributes, TextDeltaOp, TextInsert};
 
@@ -79,6 +83,28 @@ fn merge_shared_alignment(shared: &mut Option<Option<BlockAlign>>, own: BlockAli
         None => Some(own),
         Some(all) => all.filter(|all| *all == own),
     });
+}
+
+fn editable_rich_text_from_snapshot<'a>(
+    snapshot: &mut Option<&'a PageSnapshot>,
+    id: &str,
+) -> Option<&'a RichText> {
+    let snap = (*snapshot)?;
+    let Some(node) = snap.block(id) else {
+        // Stop probing the snapshot after a miss so mismatched synthetic layouts never repeat
+        // `PageSnapshot::block`'s linear fallback walk.
+        *snapshot = None;
+        return None;
+    };
+    if !snap.has_trimmed_text(id) {
+        return None;
+    }
+    match &node.content {
+        BlockContent::Paragraph { text, .. }
+        | BlockContent::List { text, .. }
+        | BlockContent::Page { title: text } => Some(text),
+        _ => None,
+    }
 }
 
 fn intersect_marks(marks: Option<MarkState>, slice: MarkState) -> MarkState {
@@ -180,6 +206,8 @@ impl PlaygroundView {
         };
         let mut marks: Option<MarkState> = None;
         let mut marks_absorbed = false;
+        let live_snapshot = page.read_page_snapshot_arc().ok();
+        let mut snapshot = live_snapshot.as_deref().filter(|s| s.ensure_indexed());
         // Every paragraph and list block the selection touches is aligned, empty ones too.
         let mut shared_align: Option<Option<BlockAlign>> = None;
         for block in &layout.blocks[a..=b] {
@@ -218,8 +246,14 @@ impl PlaygroundView {
             if marks_absorbed {
                 continue;
             }
-            let (text, _) = page.read_editable_text(id).ok()?;
-            let slice = marks_in_range(&text, from as usize, to as usize);
+            let owned;
+            let text = if let Some(text) = editable_rich_text_from_snapshot(&mut snapshot, id) {
+                text
+            } else {
+                owned = page.read_editable_rich_text(id).ok()?;
+                &owned
+            };
+            let slice = marks_in_range(text, from as usize, to as usize);
             let next = intersect_marks(marks, slice);
             if next.is_all_cleared() {
                 marks_absorbed = true;
@@ -259,6 +293,8 @@ impl PlaygroundView {
     ) -> Option<Vec<SelectedBlockText>> {
         let (start, end, a, b, _) = selection.ordered(layout)?;
         let page = self.page()?;
+        let live_snapshot = page.read_page_snapshot_arc().ok();
+        let mut snapshot = live_snapshot.as_deref().filter(|s| s.ensure_indexed());
         let mut blocks = Vec::new();
         for block in &layout.blocks[a..=b] {
             if !matches!(
@@ -268,7 +304,13 @@ impl PlaygroundView {
                 continue;
             }
             let id = block.block_id.as_str();
-            let (text, _) = page.read_editable_text(id).ok()?;
+            let owned;
+            let text = if let Some(text) = editable_rich_text_from_snapshot(&mut snapshot, id) {
+                text
+            } else {
+                owned = page.read_editable_rich_text(id).ok()?;
+                &owned
+            };
             let len = text.plain.encode_utf16().count();
             let from = if id == start.block_id {
                 start.offset() as usize
@@ -286,7 +328,7 @@ impl PlaygroundView {
             if to <= from {
                 continue;
             }
-            let links = link_spans_in_range(&text, from, to)
+            let links = link_spans_in_range(text, from, to)
                 .into_iter()
                 .map(|(s, e, url)| (s - from, e - from, url))
                 .collect();
@@ -399,57 +441,89 @@ impl PlaygroundView {
         layout: &FlowLayout,
     ) -> Option<(FlowRect, MarkState, Option<BlockAlign>)> {
         let page = self.page()?;
-        let mut selected: std::collections::HashSet<&str> = self
-            .editor
-            .block_selection
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let selection = &self.editor.block_selection;
+        if selection.is_empty() {
+            return None;
+        }
         let fallback_align = if layout.direction == ui::Direction::Rtl {
             BlockAlign::Right
         } else {
             BlockAlign::Left
         };
+        let live_snapshot = page.read_page_snapshot_arc().ok();
+        let mut snapshot = live_snapshot.as_deref().filter(|s| s.ensure_indexed());
         let mut bounds: Option<(f32, f32, f32, f32)> = None;
         let mut shared_align: Option<Option<BlockAlign>> = None;
         let mut marks: Option<MarkState> = None;
         let mut marks_absorbed = false;
 
-        for block in &layout.blocks {
-            if !selected.remove(block.block_id.as_str()) {
-                continue;
+        let mut visit_block = |block: &crate::block_flow::FlowBlock| {
+            if !matches!(block.body.kind, FlowKind::Paragraph(_) | FlowKind::List(_)) {
+                return;
             }
-            if matches!(block.body.kind, FlowKind::Paragraph(_) | FlowKind::List(_)) {
-                let r = block.rect();
-                bounds = Some(match bounds {
-                    None => (r.x, r.y, r.right(), r.bottom()),
-                    Some((l, t, rb, b)) => {
-                        (l.min(r.x), t.min(r.y), rb.max(r.right()), b.max(r.bottom()))
-                    }
-                });
-                let own = block
-                    .body
-                    .text
-                    .as_ref()
-                    .map_or(fallback_align, |t| t.layout.block_align());
-                merge_shared_alignment(&mut shared_align, own);
+            let r = block.rect();
+            bounds = Some(match bounds {
+                None => (r.x, r.y, r.right(), r.bottom()),
+                Some((l, t, rb, b)) => {
+                    (l.min(r.x), t.min(r.y), rb.max(r.right()), b.max(r.bottom()))
+                }
+            });
+            let own = block
+                .body
+                .text
+                .as_ref()
+                .map_or(fallback_align, |t| t.layout.block_align());
+            merge_shared_alignment(&mut shared_align, own);
 
-                if !marks_absorbed && !block.body.plain.is_empty() {
-                    let len = block.body.plain.encode_utf16().count();
-                    if len > 0
-                        && let Ok((text, _)) = page.read_editable_text(&block.block_id)
+            if !marks_absorbed && !block.body.plain.is_empty() {
+                let len = block.body.plain.encode_utf16().count();
+                if len > 0 {
+                    let owned;
+                    let text = if let Some(text) =
+                        editable_rich_text_from_snapshot(&mut snapshot, &block.block_id)
                     {
-                        let slice = marks_in_range(&text, 0, len);
-                        let next = intersect_marks(marks, slice);
-                        if next.is_all_cleared() {
-                            marks_absorbed = true;
-                        }
-                        marks = Some(next);
+                        text
+                    } else if let Ok(rich) = page.read_editable_rich_text(&block.block_id) {
+                        owned = rich;
+                        &owned
+                    } else {
+                        return;
+                    };
+                    let slice = marks_in_range(text, 0, len);
+                    let next = intersect_marks(marks.take(), slice);
+                    if next.is_all_cleared() {
+                        marks_absorbed = true;
                     }
+                    marks = Some(next);
                 }
             }
-            if selected.is_empty() {
-                break;
+        };
+
+        if selection.len() == 1 {
+            if let Some(block) = layout.block(&selection[0]) {
+                visit_block(block);
+            }
+        } else if selection.len().saturating_mul(8) < layout.blocks.len() {
+            let mut seen = std::collections::HashSet::with_capacity(selection.len());
+            for id in selection {
+                if !seen.insert(id.as_str()) {
+                    continue;
+                }
+                if let Some(block) = layout.block(id) {
+                    visit_block(block);
+                }
+            }
+        } else {
+            let mut selected: std::collections::HashSet<&str> =
+                selection.iter().map(String::as_str).collect();
+            for block in &layout.blocks {
+                if !selected.remove(block.block_id.as_str()) {
+                    continue;
+                }
+                visit_block(block);
+                if selected.is_empty() {
+                    break;
+                }
             }
         }
         let (left, top, right, bottom) = bounds?;
@@ -492,3 +566,5 @@ mod format_write_tests;
 mod narrow_creation_tests;
 #[cfg(test)]
 mod offset_pane_tests;
+#[cfg(test)]
+mod selection_format_tests;

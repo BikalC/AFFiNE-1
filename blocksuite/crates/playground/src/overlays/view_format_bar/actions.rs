@@ -59,9 +59,9 @@ impl PlaygroundView {
         if raw_to <= raw_from {
             return Ok(());
         }
-        let Some((doc_text, _)) = self
+        let Some(doc_text) = self
             .page()
-            .and_then(|p| p.read_editable_text(&block_id).ok())
+            .and_then(|p| p.read_editable_rich_text(&block_id).ok())
         else {
             return Ok(());
         };
@@ -176,9 +176,9 @@ impl PlaygroundView {
             .and_then(|layout| self.single_block_selected_text(&selection, &layout))
             .unwrap_or_default();
         let prop_key = self.editable_prop_for_block(&block_id);
-        let Some((doc_text, _)) = self
+        let Some(doc_text) = self
             .page()
-            .and_then(|p| p.read_editable_text(&block_id).ok())
+            .and_then(|p| p.read_editable_rich_text(&block_id).ok())
         else {
             return Ok(());
         };
@@ -504,7 +504,7 @@ impl PlaygroundView {
         let commit = page.structural_edit(now, |page| {
             for (source, parent, slot, replacement, paragraph, text) in &plans {
                 if let Some(paragraph) = paragraph {
-                    let (rich, _) = page.read_editable_text(&source.id)?;
+                    let rich = page.read_editable_rich_text(&source.id)?;
                     page.add_block(
                         replacement,
                         command.block_spec(),
