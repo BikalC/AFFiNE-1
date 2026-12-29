@@ -51,6 +51,7 @@ pub(super) fn toolbar_panel_scope(panel: ActiveToolbarPanel) -> &'static str {
         ActiveToolbarPanel::CalendarEnd => "calendar_end",
         ActiveToolbarPanel::Filter => "filter",
         ActiveToolbarPanel::Sort => "sort",
+        ActiveToolbarPanel::GroupSettings => "group_settings",
         ActiveToolbarPanel::GroupBy => "group_by",
         ActiveToolbarPanel::Properties => "properties",
         ActiveToolbarPanel::NewView => "new_view",
@@ -230,6 +231,20 @@ fn view_action_item(action: &DatabaseViewAction) -> Cow<'static, str> {
         A::DeleteDatabase => "delete".into(),
         A::OpenAddGroup => "add_group".into(),
         A::CreateGroup => "create".into(),
+        A::OpenGroupSelect => "group_by".into(),
+        A::BackToGroupSettings => "back".into(),
+        A::ToggleGroupSubmenu { submenu } => submenu.snapshot_key().into(),
+        A::SetGroupDateMode { mode } => format!("date_mode.{}", key(mode)).into(),
+        A::SetGroupDateSort { ascending } => {
+            if *ascending { "sort_asc" } else { "sort_desc" }.into()
+        }
+        A::ToggleGroupHideEmpty => "hide_empty".into(),
+        A::SetGroupHidden { group_key, .. } => format!("group.{}.hide", key(group_key)).into(),
+        A::SetAllGroupsHidden { .. } => "toggle_all".into(),
+        A::ReorderGroup {
+            group_key,
+            to_index,
+        } => format!("group.{}.move.{to_index}", key(group_key)).into(),
         A::ToggleRowSelected { row_id } => format!("row.{}", key(row_id)).into(),
         A::ToggleAllRowsSelected { .. } => "all_rows".into(),
         A::DeleteSelectedRows { .. } => "delete_rows".into(),
@@ -309,6 +324,19 @@ fn selected(
         K::ToolbarSortSetOrder { index, descending } => parse_sort_rules(view.sort.as_ref())
             .get(*index)
             .map(|rule| rule.desc == *descending),
+        K::View(DatabaseViewAction::ToggleGroupHideEmpty) => {
+            let group_by = super::resolve_effective_group_by(view, data)?;
+            let col = data.columns.iter().find(|c| c.id == group_by.column_id)?;
+            Some(super::filter_sort_bar::effective_hide_empty(&group_by, col))
+        }
+        K::View(DatabaseViewAction::SetGroupDateMode { mode }) => {
+            let group_by = super::resolve_effective_group_by(view, data)?;
+            Some(group_by.name == *mode)
+        }
+        K::View(DatabaseViewAction::SetGroupDateSort { ascending }) => {
+            let group_by = super::resolve_effective_group_by(view, data)?;
+            Some((group_by.sort.as_deref() != Some("desc")) == *ascending)
+        }
         _ => None,
     }
 }
@@ -324,6 +352,7 @@ pub(super) struct PopoverScope<'a> {
     pub number_format_open: bool,
     pub calc_group: Option<CalcMenuGroup>,
     pub sort_step: SortPanelStep,
+    pub group_submenu: Option<super::GroupSettingSubmenu>,
     /// The column of an open column menu.
     pub menu_column: Option<&'a str>,
     pub input: Option<FlowRect>,
@@ -351,6 +380,9 @@ fn opens(kind: &DatabaseAuthoringHitKind) -> Option<(&'static str, Cow<'static, 
         }
         DatabaseAuthoringHitKind::View(DatabaseViewAction::OpenCalcGroup { group }) => {
             Some(("calc_menu", group.submenu_segment().into()))
+        }
+        DatabaseAuthoringHitKind::View(DatabaseViewAction::ToggleGroupSubmenu { submenu }) => {
+            Some(("group_settings", submenu.snapshot_segment().into()))
         }
         _ => None,
     }
@@ -388,6 +420,10 @@ pub(super) fn push_popover_snapshots(
                     }
                     SortPanelStep::EditOrder { index } => format!("rule_{index}_order_menu").into(),
                 },
+                "group_settings" => popover
+                    .group_submenu
+                    .map_or("date_by_menu", super::GroupSettingSubmenu::snapshot_segment)
+                    .into(),
                 _ => "move_to_menu".into(),
             };
             (raw_scope, Some((segment, rect, start)))

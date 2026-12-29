@@ -88,7 +88,7 @@ impl PlaygroundView {
                 self.form_factor.is_touch_form_factor(),
             )
         } else if state.authoring.toolbar_panel.is_some() {
-            database::toolbar_panel_scroll_limit(db, &state, height)
+            database::toolbar_panel_scroll_limit_at(db, &state, height, self.now_ms(cx) as i64)
         } else {
             return false;
         };

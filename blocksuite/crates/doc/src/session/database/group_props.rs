@@ -214,6 +214,87 @@ impl PageDocSession {
             move_group_property_in_array(page, &lanes, ordered_keys, source, (target, after))
         })
     }
+
+    /// Persist `hide` on one group entry in `prop:views[view_id].groupProperties`, materializing
+    /// missing group entries in `ordered_keys` order when needed. Works for both Table and Kanban.
+    pub fn set_database_group_hidden(
+        &mut self,
+        block_id: &str,
+        view_id: &str,
+        ordered_keys: &[String],
+        group_key: &str,
+        hidden: bool,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        let hide_val = SessionValue::Any(if hidden { Any::True } else { Any::False });
+        self.structural_edit(now_ms, move |page| {
+            let Some(view) = super::views::find_view_target_in_tx(page, block_id, view_id)? else {
+                return Ok(());
+            };
+            let arr = group_properties_array(page, &view)?;
+            if !update_keyed_field(page, &arr, ("key", group_key), ("hide", &hide_val))? {
+                let mut stored = stored_group_keys(page, &arr)?;
+                materialize_group_order(page, &arr, ordered_keys, &mut stored)?;
+                let _ = update_keyed_field(page, &arr, ("key", group_key), ("hide", &hide_val))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Persist `hide` on every group in `ordered_keys` in one tracked undo step.
+    pub fn set_database_groups_hidden(
+        &mut self,
+        block_id: &str,
+        view_id: &str,
+        ordered_keys: &[String],
+        hidden: bool,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        if ordered_keys.is_empty() {
+            return Ok(None);
+        }
+        let hide_val = SessionValue::Any(if hidden { Any::True } else { Any::False });
+        self.structural_edit(now_ms, move |page| {
+            let Some(view) = super::views::find_view_target_in_tx(page, block_id, view_id)? else {
+                return Ok(());
+            };
+            let arr = group_properties_array(page, &view)?;
+            let mut stored = stored_group_keys(page, &arr)?;
+            materialize_group_order(page, &arr, ordered_keys, &mut stored)?;
+            for key in ordered_keys {
+                let _ = update_keyed_field(page, &arr, ("key", key.as_str()), ("hide", &hide_val))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Move `group_key` to `to_index` in `prop:views[view_id].groupProperties` for Table or Kanban.
+    pub fn reorder_database_group_property(
+        &mut self,
+        block_id: &str,
+        view_id: &str,
+        ordered_keys: &[String],
+        group_key: &str,
+        to_index: usize,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        let Some(from_index) = ordered_keys.iter().position(|k| k == group_key) else {
+            return Ok(None);
+        };
+        let clamped = to_index.min(ordered_keys.len().saturating_sub(1));
+        if from_index == clamped {
+            return Ok(None);
+        }
+        let target = ordered_keys[clamped].clone();
+        let after = clamped > from_index;
+        self.structural_edit(now_ms, move |page| {
+            let Some(view) = super::views::find_view_target_in_tx(page, block_id, view_id)? else {
+                return Ok(());
+            };
+            let arr = group_properties_array(page, &view)?;
+            move_group_property_in_array(page, &arr, ordered_keys, group_key, (&target, after))
+        })
+    }
 }
 
 #[cfg(test)]

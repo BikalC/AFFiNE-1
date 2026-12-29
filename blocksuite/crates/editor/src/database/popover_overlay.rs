@@ -369,10 +369,13 @@ pub fn layout_database_popover_overlay(
         let field = add_group::render_add_group_panel_at(&ctx, placed, &mut prims, &mut hits);
         (placed, None, Some(field), Some("add_group"))
     } else if !mobile_readonly && let Some(panel) = auth.toolbar_panel {
-        let size = filter_sort_bar::measure_toolbar_panel_size(&ctx, active_view, panel);
+        let (w, mut h) = filter_sort_bar::measure_toolbar_panel_size(&ctx, active_view, panel);
+        if panel == ActiveToolbarPanel::GroupSettings {
+            h = filter_sort_bar::clamp_group_settings_height(h, viewport.h, POPOVER_MARGIN);
+        }
         let placed = place_popover(
             anchor_screen,
-            size,
+            (w, h),
             viewport,
             Placement::BelowStart,
             POPOVER_GAP,
@@ -458,6 +461,7 @@ pub fn layout_database_popover_overlay(
             number_format_open: auth.number_format_open,
             calc_group: auth.calc_menu.as_ref().and_then(|menu| menu.open_group),
             sort_step: auth.sort_step,
+            group_submenu: auth.group_submenu,
             menu_column: auth
                 .column_menu
                 .as_ref()

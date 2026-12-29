@@ -81,6 +81,29 @@ pub enum DatabaseViewAction {
     DeleteDatabase,
     OpenAddGroup,
     CreateGroup,
+    OpenGroupSelect,
+    BackToGroupSettings,
+    ToggleGroupSubmenu {
+        submenu: super::GroupSettingSubmenu,
+    },
+    SetGroupDateMode {
+        mode: String,
+    },
+    SetGroupDateSort {
+        ascending: bool,
+    },
+    ToggleGroupHideEmpty,
+    SetGroupHidden {
+        group_key: String,
+        hidden: bool,
+    },
+    SetAllGroupsHidden {
+        hidden: bool,
+    },
+    ReorderGroup {
+        group_key: String,
+        to_index: usize,
+    },
 }
 
 const fn done(doc_mutated: bool) -> AuthoringActionResult {
@@ -404,6 +427,140 @@ pub(super) fn handle_view_action(
         }
         DatabaseViewAction::CreateGroup => {
             create_group(page, flow_state, block_id, data, view, now_ms)
+        }
+        DatabaseViewAction::OpenGroupSelect => {
+            let auth = flow_state.authoring_mut(block_id);
+            let from_settings = auth.toolbar_from_settings;
+            auth.dismiss_popovers();
+            auth.toolbar_panel = Some(ActiveToolbarPanel::GroupBy);
+            auth.toolbar_from_settings = from_settings;
+            auth.group_by_from_settings_page = true;
+            Ok(done(false))
+        }
+        DatabaseViewAction::BackToGroupSettings => {
+            let auth = flow_state.authoring_mut(block_id);
+            let from_settings = auth.toolbar_from_settings;
+            auth.dismiss_popovers();
+            auth.toolbar_panel = Some(ActiveToolbarPanel::GroupSettings);
+            auth.toolbar_from_settings = from_settings;
+            Ok(done(false))
+        }
+        DatabaseViewAction::ToggleGroupSubmenu { submenu } => {
+            let auth = flow_state.authoring_mut(block_id);
+            auth.group_submenu = if auth.group_submenu == Some(*submenu) {
+                None
+            } else {
+                Some(*submenu)
+            };
+            Ok(done(false))
+        }
+        DatabaseViewAction::SetGroupDateMode { mode } => {
+            let Some(mut group_by) = resolve_effective_group_by(view, data) else {
+                return Ok(done(false));
+            };
+            group_by.name = mode.clone();
+            let commit =
+                page.set_database_view_group_by(block_id, &view.id, Some(group_by), now_ms)?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::SetGroupDateSort { ascending } => {
+            let Some(mut group_by) = resolve_effective_group_by(view, data) else {
+                return Ok(done(false));
+            };
+            group_by.sort = Some(if *ascending { "asc" } else { "desc" }.to_string());
+            let commit =
+                page.set_database_view_group_by(block_id, &view.id, Some(group_by), now_ms)?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::ToggleGroupHideEmpty => {
+            let Some(mut group_by) = resolve_effective_group_by(view, data) else {
+                return Ok(done(false));
+            };
+            let Some(col) = data.columns.iter().find(|c| c.id == group_by.column_id) else {
+                return Ok(done(false));
+            };
+            let next = !super::filter_sort_bar::effective_hide_empty(&group_by, col);
+            group_by.hide_empty = Some(next);
+            let commit =
+                page.set_database_view_group_by(block_id, &view.id, Some(group_by), now_ms)?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::SetGroupHidden { group_key, hidden } => {
+            let clock_ms = flow_state.clock_ms;
+            let empty_titles = std::collections::BTreeMap::new();
+            let ordered_keys: Vec<String> = super::filter_sort_bar::resolve_setting_groups(
+                view,
+                data,
+                clock_ms,
+                offset_at_ms,
+                &empty_titles,
+            )
+            .into_iter()
+            .map(|(k, ..)| k)
+            .collect();
+            let commit = page.set_database_group_hidden(
+                block_id,
+                &view.id,
+                &ordered_keys,
+                group_key,
+                *hidden,
+                now_ms,
+            )?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::SetAllGroupsHidden { hidden } => {
+            let clock_ms = flow_state.clock_ms;
+            let empty_titles = std::collections::BTreeMap::new();
+            let ordered_keys: Vec<String> = super::filter_sort_bar::resolve_setting_groups(
+                view,
+                data,
+                clock_ms,
+                offset_at_ms,
+                &empty_titles,
+            )
+            .into_iter()
+            .map(|(k, ..)| k)
+            .collect();
+            let commit = page.set_database_groups_hidden(
+                block_id,
+                &view.id,
+                &ordered_keys,
+                *hidden,
+                now_ms,
+            )?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::ReorderGroup {
+            group_key,
+            to_index,
+        } => {
+            let clock_ms = flow_state.clock_ms;
+            let empty_titles = std::collections::BTreeMap::new();
+            let ordered_keys: Vec<String> = super::filter_sort_bar::resolve_setting_groups(
+                view,
+                data,
+                clock_ms,
+                offset_at_ms,
+                &empty_titles,
+            )
+            .into_iter()
+            .map(|(k, ..)| k)
+            .collect();
+            let commit = page.reorder_database_group_property(
+                block_id,
+                &view.id,
+                &ordered_keys,
+                group_key,
+                *to_index,
+                now_ms,
+            )?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
         }
     }
 }

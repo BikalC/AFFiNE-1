@@ -377,7 +377,13 @@ pub fn handle_authoring_hit(
         | DatabaseAuthoringHitKind::ToolbarProperties
         | DatabaseAuthoringHitKind::AddView => {
             let panel = match hit.kind {
-                DatabaseAuthoringHitKind::ToolbarToggleGroupBy => ActiveToolbarPanel::GroupBy,
+                DatabaseAuthoringHitKind::ToolbarToggleGroupBy => {
+                    if super::resolve_effective_group_by(&view, data).is_some() {
+                        ActiveToolbarPanel::GroupSettings
+                    } else {
+                        ActiveToolbarPanel::GroupBy
+                    }
+                }
                 DatabaseAuthoringHitKind::ToolbarProperties => ActiveToolbarPanel::Properties,
                 _ => ActiveToolbarPanel::NewView,
             };
@@ -461,7 +467,18 @@ pub fn handle_authoring_hit(
                 }
             };
             let commit = page.set_database_view_group_by(block_id, &view.id, group_by, now_ms)?;
-            flow_state.authoring_mut(block_id).dismiss_popovers();
+            let auth = flow_state.authoring_mut(block_id);
+            let stay_in_settings = auth.toolbar_from_settings || auth.group_by_from_settings_page;
+            let from_settings = auth.toolbar_from_settings;
+            auth.dismiss_popovers();
+            if stay_in_settings {
+                if column_id.is_some() {
+                    auth.toolbar_panel = Some(ActiveToolbarPanel::GroupSettings);
+                    auth.toolbar_from_settings = from_settings;
+                } else if from_settings {
+                    super::view_tabs::open_view_settings(flow_state, block_id, &view);
+                }
+            }
             Ok(AuthoringActionResult {
                 handled: true,
                 doc_mutated: commit.is_some(),

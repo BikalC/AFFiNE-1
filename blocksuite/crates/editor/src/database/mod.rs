@@ -110,9 +110,10 @@ pub(crate) use date_picker::{
     measure_date_picker, month_grid, step_month, year_page,
 };
 pub use filter_sort_bar::{
-    FilterDraftState, FilterPanelStep, SortPanelStep, default_operator_for_column_type,
-    desktop_view_tools_hover_only, filter_op_takes_no_arg, normalize_operator_for_column_type,
-    toolbar_panel_scroll_limit, view_toolbar_active_rules,
+    FilterDraftState, FilterPanelStep, GroupSettingSubmenu, SortPanelStep,
+    default_operator_for_column_type, desktop_view_tools_hover_only, filter_op_takes_no_arg,
+    normalize_operator_for_column_type, toolbar_panel_scroll_limit, toolbar_panel_scroll_limit_at,
+    view_toolbar_active_rules,
 };
 pub use format::{
     BidiIsolation, column_icon_name, format_database_created_time, format_database_date,
@@ -917,6 +918,7 @@ mod tests {
         for panel in [
             ActiveToolbarPanel::Filter,
             ActiveToolbarPanel::Sort,
+            ActiveToolbarPanel::GroupSettings,
             ActiveToolbarPanel::GroupBy,
             ActiveToolbarPanel::Properties,
             ActiveToolbarPanel::NewView,
