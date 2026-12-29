@@ -264,17 +264,35 @@ pub(super) fn render_table_view<'a>(
                 .or_else(|| buckets.iter().find(|b| shows(b, row)))
                 .map(|b| b.key.clone())
         });
+        let (group_col_id, group_col_type, group_col_name) = ctx
+            .view
+            .group_by
+            .as_ref()
+            .map(|gb| {
+                let col = ctx.data.columns.iter().find(|c| c.id == gb.column_id);
+                (
+                    gb.column_id.as_str(),
+                    col.map_or(gb.name.as_str(), |c| c.column_type.as_str()),
+                    col.map_or("", |c| c.name.as_str()),
+                )
+            })
+            .unwrap_or(("", "", ""));
         for bucket in buckets {
             let collapsed = ctx.ui_state.collapsed_groups.contains(&bucket.key);
             let focus_slot = focus_group.as_deref() == Some(bucket.key.as_str());
             y += render_group_header(
                 ctx,
                 &bucket,
+                group_col_id,
+                group_col_type,
+                group_col_name,
                 start_x,
                 y,
                 (rule_w - start_x).max(1.0),
                 &mut prims,
                 &mut hits,
+                &mut authoring_hits,
+                &mut popover_anchor,
             );
             if !collapsed {
                 let group = table_geometry

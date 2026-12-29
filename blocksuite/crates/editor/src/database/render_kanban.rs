@@ -19,7 +19,7 @@ use super::{
     group_view_rows_with_titles,
     render::{DatabasePrim, DbRenderCtx},
     render_kanban_card::render_kanban_card,
-    resolve_effective_group_by, resolve_tag_color,
+    resolve_effective_group_by,
 };
 
 pub(super) const LANE_WIDTH: f32 = 260.0;
@@ -194,100 +194,29 @@ pub(super) fn render_kanban_view<'a>(
             idx
         });
 
-        let mut cy = top_y + 6.0;
-        // Lane header (`group-header`: 32px, colored tag pill + 20x20 count badge + hover `+`/`⋯`).
-        let (pill_bg, pill_ink) = bucket
-            .color
-            .as_deref()
-            .map_or((ctx.palette.hover, ctx.palette.text_primary), |c| {
-                resolve_tag_color(c, ctx.theme)
-            });
-        let pill_style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, pill_ink);
-        let max_pill_w = (LANE_WIDTH - 92.0).max(24.0);
-        let (_, pill_layout) = ctx.truncate_text(
-            &bucket.label.text(ctx.locale),
-            pill_style,
-            (max_pill_w - 14.0).max(1.0),
-            22.0,
+        let group_col = ctx.data.columns.iter().find(|c| c.id == group_by.column_id);
+        let group_col_type = group_col.map_or(group_by.name.as_str(), |c| c.column_type.as_str());
+        let group_col_name = group_col.map_or("", |c| c.name.as_str());
+        let header_rect = FlowRect::new(lane_x, top_y, LANE_WIDTH, LANE_HEADER_HEIGHT);
+        let header_layout = super::group_title::render_group_title(
+            ctx,
+            &super::group_title::GroupTitleSpec {
+                bucket,
+                group_column_id: &group_by.column_id,
+                group_column_type: group_col_type,
+                group_column_name: group_col_name,
+                rect: header_rect,
+                collapsible: None,
+                pad_x: LANE_PAD,
+                value_h: 22.0,
+                value_font_px: TYPOGRAPHY.font_xs_px + 1.0,
+                ops_reserved_w: if ctx.mobile_readonly { 0.0 } else { 60.0 },
+                paint_inline_ops: show_lane_ops,
+            },
+            &mut prims,
+            &mut authoring_hits,
         );
-        let pill_w = (pill_layout.content_width().ceil() + 14.0).min(max_pill_w);
-        let pill_x = if ctx.direction.is_rtl() {
-            lane_x + LANE_WIDTH - LANE_PAD - pill_w
-        } else {
-            lane_x + LANE_PAD
-        };
-        prims.push(DatabasePrim::Quad {
-            rect: FlowRect::new(pill_x, cy, pill_w, 22.0),
-            fill: Some(pill_bg),
-            border: None,
-            radius: 4.0,
-            dashed: false,
-        });
-        prims.push(DatabasePrim::Text {
-            x: pill_x + 7.0,
-            y: cy,
-            layout: pill_layout,
-            clip: Some(FlowRect::new(
-                pill_x + 4.0,
-                cy,
-                (pill_w - 8.0).max(1.0),
-                22.0,
-            )),
-        });
-
-        if !bucket.rows.is_empty() {
-            let count_str = bucket.rows.len().to_string();
-            let count_x = if ctx.direction.is_rtl() {
-                pill_x - 28.0
-            } else {
-                pill_x + pill_w + 8.0
-            };
-            let count_rect = FlowRect::new(count_x, cy + 1.0, 20.0, 20.0);
-            prims.push(DatabasePrim::Quad {
-                rect: count_rect,
-                fill: Some(ctx.palette.background_secondary),
-                border: None,
-                radius: 4.0,
-                dashed: false,
-            });
-            prims.push(ctx.single_line_clipped(
-                &count_str,
-                InlineStyle::new(
-                    FONT_SANS,
-                    TYPOGRAPHY.font_xs_px,
-                    500.0,
-                    ctx.palette.text_secondary,
-                ),
-                count_rect.x,
-                count_rect.y,
-                count_rect.w,
-                count_rect.h,
-                InlineAlign::Center,
-            ));
-        }
-
-        if !ctx.mobile_readonly && show_lane_ops {
-            let plus_x = if ctx.direction.is_rtl() {
-                lane_x + LANE_PAD
-            } else {
-                lane_x + LANE_WIDTH - LANE_PAD - 22.0
-            };
-            let plus_rect = FlowRect::new(plus_x, cy + 1.0, 20.0, 20.0);
-            prims.push(DatabasePrim::Icon {
-                rect: FlowRect::new(plus_rect.x + 3.0, plus_rect.y + 3.0, 14.0, 14.0),
-                icon: IconPaint::from_def(&ui_tokens::icons::PLUS),
-                color: ctx.palette.icon,
-            });
-            authoring_hits.push(DatabaseAuthoringHit {
-                rect: plus_rect,
-                kind: DatabaseAuthoringHitKind::KanbanAddRowInGroup {
-                    column_id: group_by.column_id.clone(),
-                    seed_value: bucket.seed_value.clone(),
-                },
-                scrolls_x: true,
-            });
-        }
-        cy = top_y + LANE_HEADER_HEIGHT;
+        let mut cy = top_y + LANE_HEADER_HEIGHT;
 
         // Cards inside this lane.
         let card_w = LANE_WIDTH - 2.0 * LANE_PAD;
@@ -387,12 +316,7 @@ pub(super) fn render_kanban_view<'a>(
                 .is_some_and(|m| m.column_id == group_by.column_id && m.bucket_key == bucket.key)
         {
             popover_anchor = Some(DatabasePopoverAnchor {
-                rect: FlowRect::new(
-                    (lane_x + LANE_WIDTH - 24.0 - 8.0).max(lane_x + 2.0),
-                    top_y + 8.0,
-                    24.0,
-                    24.0,
-                ),
+                rect: header_layout.menu_rect,
                 scrolls_x: true,
             });
         }

@@ -24,6 +24,8 @@ mod filter_sort_bar;
 mod format;
 mod group;
 mod group_label;
+mod group_title;
+pub use group_title::group_header_ops_rects;
 mod kanban_keyboard;
 #[cfg(test)]
 mod map_array_tests;

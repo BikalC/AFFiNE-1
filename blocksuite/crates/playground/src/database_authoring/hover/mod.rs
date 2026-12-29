@@ -83,6 +83,11 @@ pub(crate) enum DatabaseHoverTargetKind<S = String, C = DatabaseCellSpec> {
         link_cell: Option<(S, FlowRect)>,
         op_hover: Option<RowOpHover<S>>,
     },
+    TableGroup {
+        bucket_key: S,
+        group_rect: FlowRect,
+        op_hover: Option<KanbanLaneOpHover>,
+    },
     KanbanLane {
         column_id: S,
         bucket_key: S,
@@ -160,6 +165,15 @@ impl<S, C> DatabaseHoverTargetKind<S, C> {
                 title_rect: *title_rect,
                 link_cell: link_cell.as_ref().map(|(id, r)| (s(id), *r)),
                 op_hover: op_hover.as_ref().map(|o| o.map(&s)),
+            },
+            Self::TableGroup {
+                bucket_key,
+                group_rect,
+                op_hover,
+            } => K::TableGroup {
+                bucket_key: s(bucket_key),
+                group_rect: *group_rect,
+                op_hover: *op_hover,
             },
             Self::KanbanLane {
                 column_id,

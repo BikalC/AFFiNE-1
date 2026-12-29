@@ -15,8 +15,8 @@ use ui::{AnyElement, Div, FontWeight, Hsla, Window, div, prelude::*, px};
 use crate::PlaygroundView;
 
 use super::hover::{
-    CardOpHover, DatabaseHoverTargetKind, GRIP_GUTTER_W, RowOpHover, calendar_day_new_row_rect,
-    kanban_card_ops_rects, link_cell_edit_rect, table_row_ops_rects,
+    CardOpHover, DatabaseHoverTargetKind, GRIP_GUTTER_W, KanbanLaneOpHover, RowOpHover,
+    calendar_day_new_row_rect, kanban_card_ops_rects, link_cell_edit_rect, table_row_ops_rects,
 };
 use super::paint_hover_controls::paint_op_button;
 
@@ -279,6 +279,55 @@ impl PlaygroundView {
                         palette,
                         ui::snap_id!("overlay.table_link_op_edit"),
                     ));
+                }
+            }
+            DatabaseHoverTargetKind::TableGroup {
+                group_rect,
+                op_hover,
+                ..
+            } => {
+                if let Some(sr) =
+                    self.database_clipped_local_rect_to_screen(block_id, *group_rect, true, window)
+                    && visible(sr)
+                {
+                    out.push(
+                        paint_hover_fill(sr, 0.0, palette.hover.opacity(0.65))
+                            .snapshot(ui::snap_id!("overlay.table_group_hover"), None)
+                            .into_any_element(),
+                    );
+                }
+                if !readonly {
+                    let (add_local, menu_local) =
+                        blocksuite_editor::database::group_header_ops_rects(
+                            *group_rect,
+                            window.layout_direction().is_rtl(),
+                        );
+                    if let Some(sr) = self
+                        .database_clipped_local_rect_to_screen(block_id, add_local, true, window)
+                        && visible(sr)
+                    {
+                        out.push(paint_op_button(
+                            sr,
+                            IconPaint::from_def(&icons::PLUS),
+                            *op_hover == Some(KanbanLaneOpHover::AddStart),
+                            scale,
+                            palette,
+                            ui::snap_id!("overlay.table_group_op_add"),
+                        ));
+                    }
+                    if let Some(sr) = self
+                        .database_clipped_local_rect_to_screen(block_id, menu_local, true, window)
+                        && visible(sr)
+                    {
+                        out.push(paint_op_button(
+                            sr,
+                            IconPaint::from_def(&icons::MORE_HORIZONTAL),
+                            *op_hover == Some(KanbanLaneOpHover::Menu),
+                            scale,
+                            palette,
+                            ui::snap_id!("overlay.table_group_op_menu"),
+                        ));
+                    }
                 }
             }
             DatabaseHoverTargetKind::KanbanLane {

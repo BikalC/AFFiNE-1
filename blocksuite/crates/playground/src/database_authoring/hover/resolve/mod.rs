@@ -236,11 +236,39 @@ impl PlaygroundView {
                         | DatabaseHitKind::AddRow
                 )
         }) {
+            if let DatabaseHitKind::ToggleGroup { group_key } = &hit.kind {
+                let (add_r, menu_r) = blocksuite_editor::database::group_header_ops_rects(
+                    hit.rect,
+                    window.layout_direction().is_rtl(),
+                );
+                let is_editing = self.database_input.is_some();
+                let op_hover = if !readonly && !is_editing && add_r.contains(sx, ly) {
+                    Some(KanbanLaneOpHover::AddStart)
+                } else if !readonly && !is_editing && menu_r.contains(sx, ly) {
+                    Some(KanbanLaneOpHover::Menu)
+                } else {
+                    None
+                };
+                if self.database_hover.store(
+                    Some(block_id),
+                    Some(HoverTargetRef::TableGroup {
+                        bucket_key: group_key.as_str(),
+                        group_rect: hit.rect,
+                        op_hover,
+                    }),
+                    Some(CursorStyle::PointingHand),
+                    hover_revs,
+                    camera_key,
+                ) {
+                    cx.notify();
+                }
+                return;
+            }
             let radius = match hit.kind {
                 DatabaseHitKind::CalendarPrevMonth
                 | DatabaseHitKind::CalendarToday
                 | DatabaseHitKind::CalendarNextMonth => 6.0,
-                DatabaseHitKind::AddRow | DatabaseHitKind::ToggleGroup { .. } => 0.0,
+                DatabaseHitKind::AddRow => 0.0,
                 _ => 4.0,
             };
             let cursor = database_hit_cursor(&hit.kind, readonly);

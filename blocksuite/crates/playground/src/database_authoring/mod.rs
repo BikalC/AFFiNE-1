@@ -38,6 +38,8 @@ mod tests_dnd_lane_order;
 #[cfg(test)]
 mod tests_dnd_motion;
 #[cfg(test)]
+mod tests_group_title_parity;
+#[cfg(test)]
 mod tests_hover_and_cursors;
 #[cfg(test)]
 mod tests_hover_and_cursors_ops;

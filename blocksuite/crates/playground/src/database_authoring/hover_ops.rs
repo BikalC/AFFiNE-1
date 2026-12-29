@@ -246,6 +246,51 @@ impl PlaygroundView {
                 }
                 false
             }
+            DatabaseHoverTargetKind::TableGroup {
+                bucket_key,
+                group_rect,
+                ..
+            } if !readonly => {
+                let rtl = window
+                    .as_deref()
+                    .is_some_and(|w| w.layout_direction().is_rtl());
+                let (add_r, menu_r) = database::group_header_ops_rects(group_rect, rtl);
+                let Some(column_id) = self.database_data(block_id).and_then(|data| {
+                    let view = self
+                        .flow
+                        .database_state
+                        .ui_state(block_id)
+                        .and_then(|s| s.active_view_id.as_ref())
+                        .and_then(|id| data.views.iter().find(|v| &v.id == id))
+                        .or_else(|| data.views.first())?;
+                    view.group_by.as_ref().map(|gb| gb.column_id.clone())
+                }) else {
+                    return false;
+                };
+                if add_r.contains(sx, local_y) {
+                    let hit = database::DatabaseAuthoringHit {
+                        rect: add_r,
+                        kind: DatabaseAuthoringHitKind::KanbanLaneMenuAddCard {
+                            column_id,
+                            bucket_key,
+                        },
+                        scrolls_x: true,
+                    };
+                    return self.dispatch_database_authoring_hit(block_id, &hit, sx, window, cx);
+                }
+                if menu_r.contains(sx, local_y) {
+                    let hit = database::DatabaseAuthoringHit {
+                        rect: menu_r,
+                        kind: DatabaseAuthoringHitKind::KanbanLaneMenu {
+                            column_id,
+                            bucket_key,
+                        },
+                        scrolls_x: true,
+                    };
+                    return self.dispatch_database_authoring_hit(block_id, &hit, sx, window, cx);
+                }
+                false
+            }
             DatabaseHoverTargetKind::KanbanCard {
                 row_id,
                 card_rect,

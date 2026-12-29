@@ -22,22 +22,29 @@ use super::{
     format_database_created_time, format_database_date, format_database_progress,
     format_number_cell, isolate_ltr,
     render::{DatabasePrim, DbRenderCtx},
-    resolve_tag_color, row_ops,
+    row_ops,
     table_selection::{selectable_row_ids, table_row_slots},
 };
 
 pub(super) const GROUP_HEADER_HEIGHT: f32 = 30.0;
 const SELECTION_BAR_H: f32 = 32.0;
 
-/// Paint the collapsible header of one group (`table/pc/group.ts`) at `y` and return its height.
+/// Paint the collapsible header of one group (`table/pc/group.ts` + `core/group-by/group-title.ts`)
+/// at `y` and return its height.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_group_header(
     ctx: &DbRenderCtx<'_>,
     bucket: &DatabaseGroupBucket,
+    group_column_id: &str,
+    group_column_type: &str,
+    group_column_name: &str,
     start_x: f32,
     y: f32,
     total_w: f32,
     prims: &mut Vec<DatabasePrim>,
     hits: &mut Vec<DatabaseHitTarget>,
+    authoring_hits: &mut Vec<DatabaseAuthoringHit>,
+    popover_anchor: &mut Option<DatabasePopoverAnchor>,
 ) -> f32 {
     let collapsed = ctx.ui_state.collapsed_groups.contains(&bucket.key);
     let group_rect = FlowRect::new(start_x, y, total_w, GROUP_HEADER_HEIGHT);
@@ -45,52 +52,37 @@ pub(super) fn render_group_header(
         FlowRect::new(group_rect.x, group_rect.bottom() - 1.0, group_rect.w, 1.0),
         ctx.inside_border(),
     ));
-    let rtl = ctx.direction.is_rtl();
-    let chev_x = if rtl {
-        group_rect.right() - 22.0
-    } else {
-        group_rect.x + 8.0
-    };
-    prims.push(DatabasePrim::Chevron {
-        rect: FlowRect::new(chev_x, group_rect.y + 8.0, 14.0, 14.0),
-        collapsed,
-        color: ctx.palette.icon,
-    });
-    let pill_label = format!("{} ({})", bucket.label.text(ctx.locale), bucket.rows.len());
-    let (pill_bg, pill_ink) = bucket
-        .color
-        .as_deref()
-        .map_or((ctx.palette.hover, ctx.palette.text_primary), |c| {
-            resolve_tag_color(c, ctx.theme)
+    let layout = super::group_title::render_group_title(
+        ctx,
+        &super::group_title::GroupTitleSpec {
+            bucket,
+            group_column_id,
+            group_column_type,
+            group_column_name,
+            rect: group_rect,
+            collapsible: Some(collapsed),
+            pad_x: 8.0,
+            value_h: 20.0,
+            value_font_px: TYPOGRAPHY.font_xs_px,
+            ops_reserved_w: if ctx.mobile_readonly { 0.0 } else { 60.0 },
+            paint_inline_ops: ctx.form_factor.is_touch_form_factor(),
+        },
+        prims,
+        authoring_hits,
+    );
+    if !ctx.mobile_readonly
+        && ctx
+            .ui_state
+            .authoring
+            .lane_menu
+            .as_ref()
+            .is_some_and(|m| m.column_id == group_column_id && m.bucket_key == bucket.key)
+    {
+        *popover_anchor = Some(DatabasePopoverAnchor {
+            rect: layout.menu_rect,
+            scrolls_x: true,
         });
-    let label_w = (group_rect.w - 36.0).max(1.0);
-    let pill_style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, pill_ink);
-    let (_, pill_layout) =
-        ctx.truncate_text(&pill_label, pill_style, (label_w - 12.0).max(1.0), 20.0);
-    let pill_w = (pill_layout.content_width().ceil() + 12.0).min(label_w);
-    let pill_x = if rtl {
-        group_rect.right() - 28.0 - pill_w
-    } else {
-        group_rect.x + 28.0
-    };
-    prims.push(DatabasePrim::Quad {
-        rect: FlowRect::new(pill_x, group_rect.y + 5.0, pill_w, 20.0),
-        fill: Some(pill_bg),
-        border: None,
-        radius: 4.0,
-        dashed: false,
-    });
-    prims.push(DatabasePrim::Text {
-        x: pill_x + 6.0,
-        y: group_rect.y + 5.0,
-        layout: pill_layout,
-        clip: Some(FlowRect::new(
-            pill_x + 4.0,
-            group_rect.y + 5.0,
-            (pill_w - 8.0).max(1.0),
-            20.0,
-        )),
-    });
+    }
     hits.push(DatabaseHitTarget {
         rect: group_rect,
         kind: DatabaseHitKind::ToggleGroup {
