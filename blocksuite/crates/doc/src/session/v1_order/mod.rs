@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use y_octo::{CrdtReader, Id, JwstCodecResult, RawDecoder, StateVector, TypeIdentity};
+use y_octo::{Id, JwstCodecError, JwstCodecResult, StateVector, TypeIdentity};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum MapParent {
@@ -13,7 +13,7 @@ pub(super) enum MapParent {
 mod arena;
 
 pub(super) use arena::RemoteOrderScan;
-use arena::{Arena, ArenaRange, CompactEntry, WIDE_LEN, WireItem, invalid};
+use arena::{Arena, ArenaRange, CompactEntry, WIDE_LEN, WireItem};
 
 type Clients = BTreeMap<u64, VecDeque<WireHeader>>;
 
@@ -505,7 +505,7 @@ pub(super) fn scan_for_remote_apply(
     if (bytes.len() as u64) >= u64::from(WIDE_LEN) {
         return Err(invalid("V1 update exceeds limit"));
     }
-    let mut reader = RawDecoder::new(bytes);
+    let mut reader = WireCursor::new(bytes);
     let mut update = ScannedUpdate::default();
     let mut seen_any_struct = false;
     let mut cap_budget = bytes.len();
@@ -642,6 +642,164 @@ fn reserve_parents(
     parents
         .try_reserve_exact(count.min(input_len / 16))
         .map_err(|_| invalid("V1 parent capacity exceeds limit"))
+}
+
+fn invalid(message: &str) -> JwstCodecError {
+    JwstCodecError::IncompleteDocument(message.into())
+}
+
+struct WireCursor<'a>(&'a [u8]);
+
+impl<'a> WireCursor<'a> {
+    #[inline(always)]
+    fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[inline(always)]
+    fn remaining(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline(always)]
+    fn read_u8(&mut self) -> JwstCodecResult<u8> {
+        let (&byte, tail) = self
+            .0
+            .split_first()
+            .ok_or_else(|| invalid("Unexpected end of V1 update"))?;
+        self.0 = tail;
+        Ok(byte)
+    }
+
+    #[inline(always)]
+    fn read_var_u64(&mut self) -> JwstCodecResult<u64> {
+        let (&first, tail) = self
+            .0
+            .split_first()
+            .ok_or_else(|| invalid("Unexpected end of V1 varint"))?;
+        if first < 0x80 {
+            self.0 = tail;
+            return Ok(u64::from(first));
+        }
+        self.read_var_u64_multi(first, tail)
+    }
+
+    #[inline]
+    fn read_var_u64_multi(&mut self, first: u8, rest: &'a [u8]) -> JwstCodecResult<u64> {
+        let mut value = u64::from(first & 0x7f);
+        let mut shift = 7u32;
+        for (idx, &byte) in rest.iter().take(9).enumerate() {
+            if idx == 8 && byte > 1 {
+                return Err(invalid("V1 varint overflow"));
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                self.0 = &rest[idx + 1..];
+                return Ok(value);
+            }
+            shift += 7;
+        }
+        Err(invalid("Unexpected end of V1 varint"))
+    }
+
+    #[inline]
+    fn read_var_i32(&mut self) -> JwstCodecResult<i32> {
+        let (&first, tail) = self
+            .0
+            .split_first()
+            .ok_or_else(|| invalid("Unexpected end of V1 signed varint"))?;
+        let is_negative = (first & 0x40) != 0;
+        let mag = u64::from(first & 0x3f);
+        if first < 0x80 {
+            self.0 = tail;
+            let val = mag as i32;
+            return Ok(if is_negative { -val } else { val });
+        }
+        self.read_var_i32_multi(is_negative, mag, tail)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_var_i32_multi(
+        &mut self,
+        is_negative: bool,
+        mut num: u64,
+        rest: &'a [u8],
+    ) -> JwstCodecResult<i32> {
+        let mut shift = 6u32;
+        let mut idx = 0usize;
+        loop {
+            if shift >= 32 {
+                return Err(invalid("V1 signed varint overflow"));
+            }
+            let Some(&byte) = rest.get(idx) else {
+                return Err(invalid("Unexpected end of V1 signed varint"));
+            };
+            num |= u64::from(byte & 0x7f) << shift;
+            idx += 1;
+            shift += 7;
+            if byte < 0x80 {
+                break;
+            }
+        }
+        let max_mag = if is_negative {
+            (i32::MAX as u64) + 1
+        } else {
+            i32::MAX as u64
+        };
+        if num > max_mag {
+            return Err(invalid("V1 signed varint overflow"));
+        }
+        self.0 = &rest[idx..];
+        Ok(if is_negative {
+            if num == (i32::MAX as u64) + 1 {
+                i32::MIN
+            } else {
+                -(num as i32)
+            }
+        } else {
+            num as i32
+        })
+    }
+
+    #[inline(always)]
+    fn read_bytes(&mut self, len: usize) -> JwstCodecResult<&'a [u8]> {
+        let (bytes, tail) = self
+            .0
+            .split_at_checked(len)
+            .ok_or_else(|| invalid("Truncated V1 buffer"))?;
+        self.0 = tail;
+        Ok(bytes)
+    }
+
+    #[inline(always)]
+    fn read_buffer(&mut self) -> JwstCodecResult<&'a [u8]> {
+        let len =
+            usize::try_from(self.read_var_u64()?).map_err(|_| invalid("V1 buffer too long"))?;
+        self.read_bytes(len)
+    }
+
+    #[inline(always)]
+    fn skip_fixed(&mut self, len: usize) -> JwstCodecResult<()> {
+        let (_, tail) = self
+            .0
+            .split_at_checked(len)
+            .ok_or_else(|| invalid("Unexpected end of V1 value"))?;
+        self.0 = tail;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn read_item_id(&mut self) -> JwstCodecResult<Id> {
+        let client = self.read_var_u64()?;
+        let clock = self.read_var_u64()?;
+        Ok(Id::new(client, clock))
+    }
 }
 
 #[cfg(test)]

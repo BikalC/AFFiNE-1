@@ -2,9 +2,9 @@ use std::num::NonZeroU64;
 
 use std::collections::HashSet;
 
-use y_octo::{Any, CrdtReader, Id, JwstCodecError, JwstCodecResult, RawDecoder, StateVector};
+use y_octo::{Any, Id, JwstCodecError, JwstCodecResult, StateVector};
 
-use super::{ScannedUpdate, V1Order, scan_for_remote_apply};
+use super::{ScannedUpdate, V1Order, WireCursor, invalid, scan_for_remote_apply};
 
 pub(super) const WIDE_LEN: u32 = u32::MAX;
 
@@ -194,10 +194,10 @@ pub(super) struct WireItem<'a> {
 impl<'a> WireItem<'a> {
     #[inline]
     pub(super) fn read<const VALIDATE: bool>(
-        reader: &mut RawDecoder<'a>,
+        cursor: &mut WireCursor<'a>,
         track_flavour: bool,
     ) -> JwstCodecResult<Self> {
-        let info = reader.read_info()?;
+        let info = cursor.read_u8()?;
         let tag = info & 0x1f;
         let mut item = Self {
             info,
@@ -212,19 +212,19 @@ impl<'a> WireItem<'a> {
             inherited_flavour_hit: false,
         };
         if matches!(tag, 0 | 10) {
-            item.len = reader.read_var_u64()?;
+            item.len = cursor.read_var_u64()?;
             return Ok(item);
         }
         if info & 0x80 != 0 {
-            item.origin = Some(reader.read_item_id()?);
+            item.origin = Some(cursor.read_item_id()?);
         }
         if info & 0x40 != 0 {
-            item.right_origin = Some(reader.read_item_id()?);
+            item.right_origin = Some(cursor.read_item_id()?);
         }
         if info & 0xc0 == 0 {
             let keyed = info & 0x20 != 0;
-            if reader.read_var_u64()? == 1 {
-                let bytes = read_buffer(reader)?;
+            if cursor.read_var_u64()? == 1 {
+                let bytes = cursor.read_buffer()?;
                 if keyed || VALIDATE {
                     let root = validate_key(bytes)?;
                     if keyed {
@@ -232,20 +232,23 @@ impl<'a> WireItem<'a> {
                     }
                 }
             } else {
-                item.parent_id = Some(reader.read_item_id()?);
+                item.parent_id = Some(cursor.read_item_id()?);
             }
             if keyed {
-                item.key = Some(validate_key(read_buffer(reader)?)?);
+                item.key = Some(validate_key(cursor.read_buffer()?)?);
             }
         }
         if VALIDATE && tag == 8 {
-            item.len = reader.read_var_u64()?;
+            item.len = cursor.read_var_u64()?;
+            if item.len > cursor.remaining() as u64 {
+                return Err(invalid("Truncated V1 Any content"));
+            }
             let capture = track_flavour && item.key == Some("sys:flavour") && item.len == 1;
             let inherited = track_flavour && info & 0xc0 != 0;
             for _ in 0..item.len {
-                let raw_tag = reader.read_u8()?;
+                let raw_tag = cursor.read_u8()?;
                 if raw_tag == 119 {
-                    let bytes = read_buffer(reader)?;
+                    let bytes = cursor.read_buffer()?;
                     validate_key(bytes)?;
                     if inherited
                         && matches!(bytes.len(), 12 | 14)
@@ -257,73 +260,62 @@ impl<'a> WireItem<'a> {
                         item.flavour_text = Some(bytes);
                     }
                 } else {
-                    skip_any::<true>(reader, raw_tag)?;
+                    skip_any::<true>(cursor, raw_tag)?;
                 }
             }
         } else if VALIDATE && tag == 4 {
-            let bytes = read_buffer(reader)?;
+            let bytes = cursor.read_buffer()?;
             item.len = text_len(bytes)?;
             if track_flavour && info & 0xc0 != 0 {
                 item.flavour_text = Some(bytes);
             }
         } else {
-            (item.len, item.is_map) = skip_content::<VALIDATE>(reader, tag)?;
+            (item.len, item.is_map) = skip_content::<VALIDATE>(cursor, tag)?;
         }
         Ok(item)
     }
 }
 
+#[inline]
 fn validate_key(bytes: &[u8]) -> JwstCodecResult<&str> {
     std::str::from_utf8(bytes).map_err(|_| invalid("Invalid V1 map key"))
 }
 
-pub(super) fn invalid(message: &str) -> JwstCodecError {
-    JwstCodecError::IncompleteDocument(message.into())
-}
-
-fn read_buffer<'a>(reader: &mut RawDecoder<'a>) -> JwstCodecResult<&'a [u8]> {
-    let len = usize::try_from(reader.read_var_u64()?).map_err(|_| invalid("V1 buffer too long"))?;
-    let (bytes, tail) = reader
-        .clone()
-        .drain()
-        .split_at_checked(len)
-        .ok_or_else(|| invalid("Truncated V1 buffer"))?;
-    *reader = RawDecoder::new(tail);
-    Ok(bytes)
-}
-
 fn skip_content<const VALIDATE: bool>(
-    reader: &mut RawDecoder<'_>,
+    cursor: &mut WireCursor<'_>,
     tag: u8,
 ) -> JwstCodecResult<(u64, bool)> {
     let len = match tag {
-        1 => reader.read_var_u64()?,
+        1 => cursor.read_var_u64()?,
         2 | 8 => {
-            let len = reader.read_var_u64()?;
+            let len = cursor.read_var_u64()?;
+            if len > cursor.remaining() as u64 {
+                return Err(invalid("Truncated V1 content"));
+            }
             for _ in 0..len {
                 if tag == 2 {
-                    let bytes = read_buffer(reader)?;
+                    let bytes = cursor.read_buffer()?;
                     if VALIDATE {
                         validate_key(bytes)?;
                     }
                 } else {
-                    let tag = reader.read_u8()?;
-                    skip_any::<VALIDATE>(reader, tag)?;
+                    let tag = cursor.read_u8()?;
+                    skip_any::<VALIDATE>(cursor, tag)?;
                 }
             }
             len
         }
         3 | 5 | 6 | 9 => {
-            let bytes = read_buffer(reader)?;
+            let bytes = cursor.read_buffer()?;
             if VALIDATE && tag != 3 {
                 validate_key(bytes)?;
             }
             let json = match tag {
                 5 => Some(bytes),
-                6 => Some(read_buffer(reader)?),
+                6 => Some(cursor.read_buffer()?),
                 9 => {
-                    let tag = reader.read_u8()?;
-                    skip_any::<VALIDATE>(reader, tag)?;
+                    let tag = cursor.read_u8()?;
+                    skip_any::<VALIDATE>(cursor, tag)?;
                     None
                 }
                 _ => None,
@@ -334,14 +326,14 @@ fn skip_content<const VALIDATE: bool>(
             }
             1
         }
-        4 => text_len(read_buffer(reader)?)?,
+        4 => text_len(cursor.read_buffer()?)?,
         7 => {
-            let kind = reader.read_var_u64()?;
+            let kind = cursor.read_var_u64()?;
             if VALIDATE && kind > 6 {
                 return Err(invalid("Invalid V1 type kind"));
             }
             if matches!(kind, 3 | 5) {
-                let bytes = read_buffer(reader)?;
+                let bytes = cursor.read_buffer()?;
                 if VALIDATE {
                     validate_key(bytes)?;
                 }
@@ -353,39 +345,35 @@ fn skip_content<const VALIDATE: bool>(
     Ok((len, false))
 }
 
+#[inline]
 fn text_len(bytes: &[u8]) -> JwstCodecResult<u64> {
     if bytes.is_ascii() {
         return Ok(bytes.len() as u64);
     }
-    Ok(std::str::from_utf8(bytes)
-        .map_err(|_| invalid("Invalid V1 text"))?
-        .encode_utf16()
-        .count() as u64)
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid("Invalid V1 text"))?;
+    let mut units = 0u64;
+    for &byte in text.as_bytes() {
+        units += u64::from((byte as i8) >= -64) + u64::from(byte >= 0xf0);
+    }
+    Ok(units)
 }
 
 #[inline]
-fn skip_any<const VALIDATE: bool>(reader: &mut RawDecoder<'_>, tag: u8) -> JwstCodecResult<()> {
+fn skip_any<const VALIDATE: bool>(cursor: &mut WireCursor<'_>, tag: u8) -> JwstCodecResult<()> {
     match tag {
         127 | 126 | 121 | 120 => {}
         125 => {
-            reader.read_var_i32()?;
+            cursor.read_var_i32()?;
         }
-        124 => {
-            reader.read_f32_be()?;
-        }
-        123 => {
-            reader.read_f64_be()?;
-        }
-        122 => {
-            reader.read_i64_be()?;
-        }
+        124 => cursor.skip_fixed(4)?,
+        123 | 122 => cursor.skip_fixed(8)?,
         119 | 116 => {
-            let bytes = read_buffer(reader)?;
+            let bytes = cursor.read_buffer()?;
             if VALIDATE && tag == 119 {
                 validate_key(bytes)?;
             }
         }
-        118 | 117 => return skip_any_container::<VALIDATE>(reader, tag == 118),
+        118 | 117 => return skip_any_container::<VALIDATE>(cursor, tag == 118),
         _ => return Err(invalid("Invalid V1 Any tag")),
     }
     Ok(())
@@ -393,11 +381,11 @@ fn skip_any<const VALIDATE: bool>(reader: &mut RawDecoder<'_>, tag: u8) -> JwstC
 
 #[cold]
 fn skip_any_container<const VALIDATE: bool>(
-    reader: &mut RawDecoder<'_>,
+    cursor: &mut WireCursor<'_>,
     object: bool,
 ) -> JwstCodecResult<()> {
     let mut open = [(0, false); Any::DEFAULT_MAX_DEPTH];
-    open[0] = (reader.read_var_u64()?, object);
+    open[0] = (cursor.read_var_u64()?, object);
     let mut depth = 1;
     while depth > 0 {
         let (remaining, object) = &mut open[depth - 1];
@@ -407,14 +395,14 @@ fn skip_any_container<const VALIDATE: bool>(
         }
         *remaining -= 1;
         if *object {
-            let bytes = read_buffer(reader)?;
+            let bytes = cursor.read_buffer()?;
             if VALIDATE {
                 validate_key(bytes)?;
             }
         }
-        let tag = reader.read_u8()?;
+        let tag = cursor.read_u8()?;
         if matches!(tag, 118 | 117) {
-            let count = reader.read_var_u64()?;
+            let count = cursor.read_var_u64()?;
             if count != 0 {
                 let slot = open
                     .get_mut(depth)
@@ -423,7 +411,7 @@ fn skip_any_container<const VALIDATE: bool>(
                 depth += 1;
             }
         } else {
-            skip_any::<VALIDATE>(reader, tag)?;
+            skip_any::<VALIDATE>(cursor, tag)?;
         }
     }
     Ok(())
@@ -541,8 +529,13 @@ impl NestedMapClocks {
         }
     }
 
+    #[inline(always)]
     fn contains(&self, clock: u64) -> bool {
-        self.inline[..self.len].contains(&clock) || self.overflow.contains(&clock)
+        if self.len == 0 {
+            return false;
+        }
+        self.inline[..self.len].contains(&clock)
+            || (self.len == self.inline.len() && self.overflow.contains(&clock))
     }
 }
 
@@ -560,6 +553,18 @@ struct StagedSingleClientBatch {
 }
 
 impl StagedSingleClientBatch {
+    #[inline(always)]
+    fn check_dep(&mut self, dep: Option<Id>, client: u64, clock: u64) -> bool {
+        let Some(dep) = dep else {
+            return true;
+        };
+        if dep.client == client {
+            dep.clock < clock
+        } else {
+            self.record_foreign_dep(dep)
+        }
+    }
+
     #[inline]
     fn record_foreign_dep(&mut self, dep: Id) -> bool {
         if let Some((_, clock)) = self.foreign_deps[..self.foreign_count]
@@ -613,8 +618,10 @@ impl StagedSingleClientBatch {
                 .into_iter()
                 .map(|(clock, seq)| (Id::new(self.client, clock), base + seq)),
         );
-        for (_, seq) in &mut self.entries {
-            *seq += base;
+        if base != 0 {
+            for (_, seq) in &mut self.entries {
+                *seq += base;
+            }
         }
         order.batch_entries = self.entries;
         order.batch_arena = self.arena;
@@ -624,6 +631,26 @@ impl StagedSingleClientBatch {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn reserve_staged_vec<T>(vec: &mut Vec<T>, rem: usize, len: usize) -> JwstCodecResult<()> {
+    vec.try_reserve_exact((rem / 7).min(len / 16).max(1))
+        .map_err(|_| invalid("V1 staged capacity exceeds limit"))
+}
+
+#[cold]
+#[inline(never)]
+fn reserve_staged_arena(
+    text: &mut String,
+    rem: usize,
+    len: usize,
+    min: usize,
+) -> JwstCodecResult<()> {
+    let est = (rem / 7).saturating_mul(8).min(len / 4);
+    text.try_reserve_exact(est.max(min))
+        .map_err(|_| invalid("V1 arena capacity exceeds limit"))
+}
+
 fn scan_for_remote_apply_fast(
     bytes: &[u8],
     track_flavour: bool,
@@ -631,16 +658,19 @@ fn scan_for_remote_apply_fast(
     if (bytes.len() as u64) >= u64::from(WIDE_LEN) {
         return Err(invalid("V1 update exceeds limit"));
     }
-    let mut reader = RawDecoder::new(bytes);
-    if reader.read_var_u64()? != 1 {
+    let mut cursor = WireCursor::new(bytes);
+    if cursor.read_var_u64()? != 1 {
         return Ok(None);
     }
-    let count = reader.read_var_u64()?;
-    let client = reader.read_var_u64()?;
-    let start = reader.read_var_u64()?;
+    let count = cursor.read_var_u64()?;
+    let client = cursor.read_var_u64()?;
+    let start = cursor.read_var_u64()?;
     if count == 0 {
         return Ok(None);
     }
+    let bounded_count = usize::try_from(count)
+        .unwrap_or(usize::MAX)
+        .min(cursor.remaining() / 2);
     let mut batch = StagedSingleClientBatch {
         client,
         start,
@@ -655,21 +685,14 @@ fn scan_for_remote_apply_fast(
     };
     let mut nested_map_clocks = NestedMapClocks::default();
     let mut last_root = None;
-    for _ in 0..count {
-        let item = WireItem::read::<true>(&mut reader, batch.flavour_parents.is_some())?;
+    for idx in 0..count {
+        let item = WireItem::read::<true>(&mut cursor, batch.flavour_parents.is_some())?;
         let clock = batch.end;
         if item.len == 0
             || item.info & 0x1f == 10
-            || [item.origin, item.right_origin, item.parent_id]
-                .into_iter()
-                .flatten()
-                .any(|dep| {
-                    if dep.client == client {
-                        dep.clock >= clock
-                    } else {
-                        !batch.record_foreign_dep(dep)
-                    }
-                })
+            || !batch.check_dep(item.origin, client, clock)
+            || !batch.check_dep(item.right_origin, client, clock)
+            || !batch.check_dep(item.parent_id, client, clock)
         {
             return Ok(None);
         }
@@ -679,6 +702,11 @@ fn scan_for_remote_apply_fast(
 
         if let Some(key) = item.key {
             let entry = if let Some(root) = item.root {
+                if batch.arena.text.is_empty() {
+                    let rem = bounded_count.saturating_sub(idx as usize);
+                    let min = root.len() + key.len();
+                    reserve_staged_arena(&mut batch.arena.text, rem, bytes.len(), min)?;
+                }
                 let range = match last_root {
                     Some((name, range)) if name == root => range,
                     _ => {
@@ -693,11 +721,19 @@ fn scan_for_remote_apply_fast(
                     || pid.clock < start
                     || nested_map_clocks.contains(pid.clock))
             {
+                if batch.arena.text.is_empty() {
+                    let rem = bounded_count.saturating_sub(idx as usize);
+                    reserve_staged_arena(&mut batch.arena.text, rem, bytes.len(), key.len())?;
+                }
                 Some(CompactEntry::item(pid, batch.arena.push_scan(key)))
             } else {
                 None
             };
             if let Some(entry) = entry {
+                if batch.entries.is_empty() {
+                    let rem = bounded_count.saturating_sub(idx as usize);
+                    reserve_staged_vec(&mut batch.entries, rem, bytes.len())?;
+                }
                 batch.entries.push((entry, batch.seq_count));
             }
             batch.seq_count += 1;
@@ -705,6 +741,10 @@ fn scan_for_remote_apply_fast(
         if item.is_map {
             if item.root.is_none() {
                 nested_map_clocks.push(clock);
+            }
+            if batch.map_seq.is_empty() {
+                let rem = bounded_count.saturating_sub(idx as usize);
+                reserve_staged_vec(&mut batch.map_seq, rem, bytes.len())?;
             }
             batch.map_seq.push((clock, batch.seq_count));
             batch.seq_count += 1;
@@ -715,17 +755,17 @@ fn scan_for_remote_apply_fast(
             batch.flavour_parents = None;
         }
     }
-    for _ in 0..reader.read_var_u64()? {
-        reader.read_var_u64()?;
-        for _ in 0..reader.read_var_u64()? {
-            let start = reader.read_var_u64()?;
-            let len = reader.read_var_u64()?;
+    for _ in 0..cursor.read_var_u64()? {
+        cursor.read_var_u64()?;
+        for _ in 0..cursor.read_var_u64()? {
+            let start = cursor.read_var_u64()?;
+            let len = cursor.read_var_u64()?;
             start
                 .checked_add(len)
                 .ok_or_else(|| invalid("V1 delete clock overflow"))?;
         }
     }
-    if !reader.drain().is_empty() {
+    if !cursor.is_empty() {
         return Ok(None);
     }
     if let Some(parents) = &mut batch.flavour_parents {
@@ -1194,5 +1234,158 @@ mod tests {
         arena.clear();
         assert!(arena.wide.is_empty());
         assert_eq!(arena.get(wide), None);
+    }
+
+    #[test]
+    fn wire_cursor_varint_and_buffer_boundaries() {
+        let valid_u64: &[(&[u8], u64, usize)] = &[
+            (&[0x00], 0, 0),
+            (&[0x01], 1, 0),
+            (&[0x7f, 0xaa], 127, 1),
+            (&[0x80, 0x01], 128, 0),
+            (&[0xff, 0x7f, 0xbb], 16_383, 1),
+            (
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+                (1u64 << 63) - 1,
+                0,
+            ),
+            (
+                &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00],
+                0,
+                0,
+            ),
+            (
+                &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01],
+                1u64 << 63,
+                0,
+            ),
+            (
+                &[
+                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0xcc,
+                ],
+                u64::MAX,
+                1,
+            ),
+        ];
+        for &(bytes, expected, rem) in valid_u64 {
+            let mut cursor = WireCursor::new(bytes);
+            assert_eq!(cursor.read_var_u64().unwrap(), expected, "{bytes:x?}");
+            assert_eq!(cursor.remaining(), rem, "{bytes:x?}");
+        }
+
+        let invalid_u64: &[&[u8]] = &[
+            &[],
+            &[0x80],
+            &[0xff; 9],
+            &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02],
+            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+            &[0x80; 10],
+            &[
+                0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
+            ],
+        ];
+        for &bytes in invalid_u64 {
+            assert!(WireCursor::new(bytes).read_var_u64().is_err(), "{bytes:x?}");
+        }
+
+        let valid_i32: &[(&[u8], i32, usize)] = &[
+            (&[0x00], 0, 0),
+            (&[0x3f], 63, 0),
+            (&[0x40], 0, 0),
+            (&[0x7f], -63, 0),
+            (&[0x80, 0x01], 64, 0),
+            (&[0xc0, 0x01], -64, 0),
+            (&[0xbf, 0xff, 0xff, 0xff, 0x0f, 0xee], i32::MAX, 1),
+            (&[0xc0, 0x80, 0x80, 0x80, 0x10, 0xee], i32::MIN, 1),
+        ];
+        for &(bytes, expected, rem) in valid_i32 {
+            let mut cursor = WireCursor::new(bytes);
+            assert_eq!(cursor.read_var_i32().unwrap(), expected, "{bytes:x?}");
+            assert_eq!(cursor.remaining(), rem, "{bytes:x?}");
+        }
+
+        let invalid_i32: &[&[u8]] = &[
+            &[],
+            &[0x80],
+            &[0x80, 0x80, 0x80, 0x80],
+            &[0x80, 0x80, 0x80, 0x80, 0x10],
+            &[0xc1, 0x80, 0x80, 0x80, 0x10],
+            &[0x80, 0x80, 0x80, 0x80, 0x80],
+            &[0x80, 0x80, 0x80, 0x80, 0x80, 0x00],
+        ];
+        for &bytes in invalid_i32 {
+            assert!(WireCursor::new(bytes).read_var_i32().is_err(), "{bytes:x?}");
+        }
+
+        assert!(WireCursor::new(&[1, 2, 3]).read_bytes(4).is_err());
+        assert!(WireCursor::new(&[4, 1, 2, 3]).read_buffer().is_err());
+        assert!(WireCursor::new(&[1, 2, 3]).skip_fixed(4).is_err());
+        assert!(WireCursor::new(&[1; 7]).skip_fixed(8).is_err());
+        let mut exact = WireCursor::new(&[1, 2, 3, 4]);
+        assert!(exact.skip_fixed(4).is_ok());
+        assert!(exact.is_empty());
+    }
+
+    #[test]
+    fn fast_scan_utf8_depth_multi_client_and_malformed_counts() -> JwstCodecResult<()> {
+        for sample in ["", "hello", "éñ", "中文。", "🙂🚀", "aé中🙂!"] {
+            assert_eq!(
+                text_len(sample.as_bytes())?,
+                sample.encode_utf16().count() as u64,
+                "{sample}"
+            );
+        }
+        assert!(text_len(&[0xff, 0xfe]).is_err());
+
+        let bad_key = [1, 1, 1, 0, 0x27, 1, 1, b'b', 2, 0xff, 0xfe, 1, 0];
+        let bad_any_str = [
+            1, 1, 1, 0, 0x28, 1, 1, b'b', 1, b'k', 1, 119, 2, 0xff, 0xfe, 0,
+        ];
+        let bad_text = [1, 1, 1, 0, 4, 1, 1, b't', 2, 0xff, 0xfe, 0];
+        for bytes in [&bad_key[..], &bad_text[..]] {
+            assert!(scan_for_remote_apply_fast(bytes, true).is_err());
+            assert!(scan_for_remote_apply(bytes, false).is_err());
+        }
+        assert!(scan_for_remote_apply_fast(&bad_any_str, true).is_err());
+
+        let build_nested = |depth: usize| {
+            let mut bytes = vec![1, 1, 1, 0, 0x28, 1, 1, b'b', 1, b'k', 1];
+            for _ in 0..depth {
+                bytes.extend([117, 1]);
+            }
+            bytes.extend([126, 0]);
+            bytes
+        };
+        let at_limit = build_nested(Any::DEFAULT_MAX_DEPTH);
+        assert!(scan_for_remote_apply_fast(&at_limit, true)?.is_some());
+        assert!(scan_for_remote_apply(&at_limit, true)?.is_some());
+        let over_limit = build_nested(Any::DEFAULT_MAX_DEPTH + 1);
+        assert!(scan_for_remote_apply_fast(&over_limit, true).is_err());
+        assert!(scan_for_remote_apply(&over_limit, true).is_err());
+
+        let mut multi_client = vec![2, 1, 1, 0];
+        root(&mut multi_client, "blocks", "a", 7, &[1]);
+        multi_client.extend([1, 2, 0]);
+        root(&mut multi_client, "blocks", "b", 7, &[1]);
+        multi_client.push(0);
+        assert!(scan_for_remote_apply_fast(&multi_client, true)?.is_none());
+        assert!(matches!(
+            RemoteOrderScan::scan(&multi_client, &V1Order::default(), true)?.headers,
+            RemoteHeaders::Scanned(_)
+        ));
+
+        let mut huge_count = vec![1];
+        huge_count.extend([0xff; 9]);
+        huge_count.extend([0x01, 1, 0]);
+        root(&mut huge_count, "blocks", "a", 7, &[1]);
+        assert!(scan_for_remote_apply_fast(&huge_count, true).is_err());
+        assert!(scan_for_remote_apply(&huge_count, false).is_err());
+
+        let mut huge_any_len = vec![1, 1, 1, 0, 0x28, 1, 1, b'b', 1, b'k'];
+        huge_any_len.extend([0xff; 9]);
+        huge_any_len.push(0x01);
+        assert!(scan_for_remote_apply_fast(&huge_any_len, true).is_err());
+        assert!(scan_for_remote_apply(&huge_any_len, false).is_err());
+        Ok(())
     }
 }
