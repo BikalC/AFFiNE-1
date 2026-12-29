@@ -1,9 +1,8 @@
 use std::{
-    collections::BTreeMap,
-    collections::BTreeSet,
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
+    collections::{BTreeMap, BTreeSet},
+    hash::{BuildHasher, Hash, Hasher},
     rc::Rc,
+    sync::OnceLock,
 };
 
 use blocksuite_playground_doc::{
@@ -14,12 +13,55 @@ use y_octo::{Any, TextDeltaOp, TextInsert};
 
 use crate::database::{DatabaseAuthoringState, DatabaseUiState};
 
-use super::{BlockBody, CodePreviewKind, EquationDraft, FlowPass};
+use super::{BlockBody, CaptionDraft, CodePreviewKind, EmbedCardState, EquationDraft, FlowPass};
+
+fn fingerprint_hash_state() -> &'static ahash::RandomState {
+    static STATE: OnceLock<ahash::RandomState> = OnceLock::new();
+    STATE.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        if getrandom::fill(&mut bytes).is_ok() {
+            let mut k = [0u64; 4];
+            for (dst, chunk) in k.iter_mut().zip(bytes.chunks_exact(8)) {
+                *dst = u64::from_ne_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ]);
+            }
+            ahash::RandomState::with_seeds(k[0], k[1], k[2], k[3])
+        } else {
+            let fallback = std::collections::hash_map::RandomState::new();
+            ahash::RandomState::with_seeds(
+                fallback.hash_one(0u64),
+                fallback.hash_one(1u64),
+                fallback.hash_one(2u64),
+                fallback.hash_one(3u64),
+            )
+        }
+    })
+}
+
+#[inline(always)]
+fn new_fingerprint_hasher() -> ahash::AHasher {
+    fingerprint_hash_state().build_hasher()
+}
+
+#[inline]
+fn is_plain_unformatted_rich_text(text: &doc::RichText) -> bool {
+    match text.delta.as_slice() {
+        [] => true,
+        [
+            TextDeltaOp::Insert {
+                insert: TextInsert::Text(_),
+                format: None,
+            },
+        ] => true,
+        _ => false,
+    }
+}
 
 impl FlowPass<'_> {
     /// Compute the pass-wide environment fingerprint once per layout pass.
     pub(super) fn env_fingerprint_hash(&self) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = new_fingerprint_hasher();
         (
             self.input.width.to_bits(),
             self.input.theme,
@@ -49,7 +91,7 @@ impl FlowPass<'_> {
     }
 
     pub(super) fn finish_fingerprint<T: Hash + ?Sized>(&self, content: &T) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = new_fingerprint_hasher();
         self.env_fingerprint_hash().hash(&mut h);
         content.hash(&mut h);
         h.finish()
@@ -76,7 +118,57 @@ impl FlowPass<'_> {
         align: BlockAlign,
         env_fp: u64,
     ) -> (u64, bool) {
-        let mut h = DefaultHasher::new();
+        if self.input.equation_draft.is_none()
+            && self.image_resize_preview.is_none()
+            && self.caption_draft.is_none()
+            && matches!(
+                &node.content,
+                BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. }
+                    if is_plain_unformatted_rich_text(text)
+            )
+        {
+            let mut h = new_fingerprint_hasher();
+            env_fp.hash(&mut h);
+            node.content.shash(&mut h);
+            self.preedit_text(node).shash(&mut h);
+            (node.children.is_empty(), width.to_bits(), list_depth, align).hash(&mut h);
+            (
+                None::<&EquationDraft>,
+                0u64,
+                None::<crate::directory::EditorDocPreview>,
+                self.input.utc_offset_minutes,
+                0u64,
+            )
+                .hash(&mut h);
+            0u8.hash(&mut h);
+            (
+                None::<u64>,
+                false,
+                None::<EmbedCardState>,
+                self.folded(node),
+                None::<(u32, u32)>,
+                0u8,
+                None::<[Option<&str>; 2]>,
+                None::<[Option<&str>; 2]>,
+                None::<u64>,
+                None::<u64>,
+                None::<&CaptionDraft>,
+            )
+                .hash(&mut h);
+            return (h.finish(), false);
+        }
+        self.node_fingerprint_hash_with_env_general(node, width, list_depth, align, env_fp)
+    }
+
+    fn node_fingerprint_hash_with_env_general(
+        &self,
+        node: &BlockNode,
+        width: f32,
+        list_depth: usize,
+        align: BlockAlign,
+        env_fp: u64,
+    ) -> (u64, bool) {
+        let mut h = new_fingerprint_hasher();
         env_fp.hash(&mut h);
         node.content.shash(&mut h);
         self.preedit_text(node).shash(&mut h);
@@ -408,7 +500,7 @@ impl StructuralHash for Any {
                 // Combine entry hashes commutatively so HashMap order never changes the digest.
                 let (mut xor_acc, mut sum_acc) = (0u64, 0u64);
                 for (k, v) in map.iter() {
-                    let mut entry = DefaultHasher::new();
+                    let mut entry = new_fingerprint_hasher();
                     k.hash(&mut entry);
                     v.shash(&mut entry);
                     let eh = entry.finish();
@@ -449,8 +541,32 @@ impl StructuralHash for TextDeltaOp {
     }
 }
 
+impl StructuralHash for doc::RichText {
+    fn shash(&self, h: &mut impl Hasher) {
+        match self.delta.as_slice() {
+            [] => {
+                0u8.hash(h);
+                self.plain.hash(h);
+            }
+            [
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(s),
+                    format: None,
+                },
+            ] if s == &self.plain => {
+                1u8.hash(h);
+                self.plain.hash(h);
+            }
+            _ => {
+                2u8.hash(h);
+                self.plain.hash(h);
+                self.delta.shash(h);
+            }
+        }
+    }
+}
+
 impl_shash_struct! {
-    doc::RichText { plain, delta };
     doc::TableRow { row_id, order, background_color };
     doc::TableColumn { column_id, order, width, background_color };
     doc::TableCell { text };
@@ -740,7 +856,7 @@ mod tests {
     }
 
     fn hash_content_once(content: &BlockContent) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = new_fingerprint_hasher();
         content.shash(&mut h);
         h.finish()
     }
@@ -1063,7 +1179,7 @@ mod tests {
         map_c.insert("pageId".to_string(), Any::String("doc-2".into()));
 
         let hash_one = |m: AHashMap<String, Any>| {
-            let mut h = DefaultHasher::new();
+            let mut h = new_fingerprint_hasher();
             Any::Object(Box::new(m)).shash(&mut h);
             h.finish()
         };
@@ -1160,8 +1276,8 @@ mod tests {
                             palette: theme.palette(),
                             window,
                             direction,
-                            previous: HashMap::new(),
-                            next: HashMap::new(),
+                            previous: ui::collections::FxHashMap::default(),
+                            next: ui::collections::FxHashMap::default(),
                             mention_blocks: BTreeSet::new(),
                             has_embedded_doc: false,
                             has_callout: false,
@@ -1607,8 +1723,8 @@ mod tests {
                         palette: PlaygroundTheme::Light.palette(),
                         window,
                         direction: Direction::Ltr,
-                        previous: HashMap::new(),
-                        next: HashMap::new(),
+                        previous: ui::collections::FxHashMap::default(),
+                        next: ui::collections::FxHashMap::default(),
                         mention_blocks: BTreeSet::new(),
                         has_embedded_doc: false,
                         has_callout: false,
@@ -2024,8 +2140,8 @@ mod tests {
                 palette: PlaygroundTheme::Light.palette(),
                 window,
                 direction: Direction::Ltr,
-                previous: HashMap::new(),
-                next: HashMap::new(),
+                previous: ui::collections::FxHashMap::default(),
+                next: ui::collections::FxHashMap::default(),
                 mention_blocks: BTreeSet::new(),
                 has_embedded_doc: false,
                 has_callout: false,
@@ -2090,5 +2206,681 @@ mod tests {
         for (label, a, b) in cases {
             assert_ne!(a, b, "{label}: env_fingerprint_hash must differ");
         }
+    }
+
+    #[test]
+    fn rich_text_structural_hash_distinguishes_delta_variants() {
+        let hash_rt = |rt: &RichText| {
+            let mut h = new_fingerprint_hasher();
+            rt.shash(&mut h);
+            h.finish()
+        };
+        let empty_delta = RichText {
+            plain: "hello".into(),
+            delta: Vec::new(),
+        };
+        let single_plain = RichText {
+            plain: "hello".into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("hello".into()),
+                format: None,
+            }],
+        };
+        let single_empty_format = RichText {
+            plain: "hello".into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("hello".into()),
+                format: Some(TextAttributes::default()),
+            }],
+        };
+        let single_mismatched_str = RichText {
+            plain: "hello".into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("world".into()),
+                format: None,
+            }],
+        };
+        let multi_op = RichText {
+            plain: "hello".into(),
+            delta: vec![
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("he".into()),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("llo".into()),
+                    format: None,
+                },
+            ],
+        };
+        let variants = [
+            ("empty_delta", hash_rt(&empty_delta)),
+            ("single_plain", hash_rt(&single_plain)),
+            ("single_empty_format", hash_rt(&single_empty_format)),
+            ("single_mismatched_str", hash_rt(&single_mismatched_str)),
+            ("multi_op", hash_rt(&multi_op)),
+        ];
+        for i in 0..variants.len() {
+            for j in (i + 1)..variants.len() {
+                assert_ne!(
+                    variants[i].1, variants[j].1,
+                    "RichText hash collision between {} and {}",
+                    variants[i].0, variants[j].0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paragraph_and_list_fast_path_matches_general_path_for_all_variants() {
+        use crate::directory::{EditorDocMode, EditorDocSummary, InMemoryDocDirectory};
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("window");
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let titles = BTreeMap::new();
+                let images = HashMap::new();
+                let embeds = HashMap::new();
+                let db_state = crate::database::DatabaseFlowState::default();
+                let empty_set = BTreeSet::new();
+                let container_style = ContainerTextStyle::default();
+                let snap = PageSnapshot {
+                    doc_id: "doc:parity".into(),
+                    root: None,
+                    detached: Vec::new(),
+                    surface_ref_registration: Default::default(),
+                    lookup: Default::default(),
+                };
+                let mut dir = InMemoryDocDirectory::default();
+                dir.upsert(EditorDocSummary {
+                    id: "ref-page".into(),
+                    title: "Linked Page".into(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 100,
+                });
+
+                let latex_rt = RichText {
+                    plain: " ".into(),
+                    delta: vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text(" ".into()),
+                        format: Some(TextAttributes::from([(
+                            "latex".into(),
+                            Any::String("x^2".into()),
+                        )])),
+                    }],
+                };
+                let mut mention_obj = AHashMap::default();
+                mention_obj.insert("member".into(), Any::String("user-1".into()));
+                let mention_rt = RichText {
+                    plain: " ".into(),
+                    delta: vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text(" ".into()),
+                        format: Some(TextAttributes::from([(
+                            "mention".into(),
+                            Any::Object(Box::new(mention_obj)),
+                        )])),
+                    }],
+                };
+                let mut ref_obj = AHashMap::default();
+                ref_obj.insert("pageId".into(), Any::String("ref-page".into()));
+                let ref_rt = RichText {
+                    plain: " ".into(),
+                    delta: vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text(" ".into()),
+                        format: Some(TextAttributes::from([(
+                            "reference".into(),
+                            Any::Object(Box::new(ref_obj)),
+                        )])),
+                    }],
+                };
+
+                let cases: Vec<(&str, BlockNode)> = vec![
+                    (
+                        "paragraph_empty",
+                        make_node(
+                            "p-empty",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::Text,
+                                text: RichText::default(),
+                                collapsed: false,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "paragraph_plain",
+                        make_node(
+                            "p-plain",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::Text,
+                                text: rich("plain paragraph", false),
+                                collapsed: false,
+                                text_align: Some(TextAlign::Center),
+                            },
+                        ),
+                    ),
+                    (
+                        "paragraph_with_children",
+                        BlockNode {
+                            children: vec![make_node(
+                                "p-child",
+                                "affine:paragraph",
+                                BlockContent::Paragraph {
+                                    kind: ParagraphType::Text,
+                                    text: rich("nested child", false),
+                                    collapsed: false,
+                                    text_align: None,
+                                },
+                            )],
+                            ..make_node(
+                                "p-parent",
+                                "affine:paragraph",
+                                BlockContent::Paragraph {
+                                    kind: ParagraphType::Text,
+                                    text: rich("parent paragraph", false),
+                                    collapsed: false,
+                                    text_align: None,
+                                },
+                            )
+                        },
+                    ),
+                    (
+                        "paragraph_bold",
+                        make_node(
+                            "p-bold",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::Text,
+                                text: rich("bold paragraph", true),
+                                collapsed: false,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "paragraph_heading_collapsed",
+                        make_node(
+                            "p-h1",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::H1,
+                                text: rich("Heading", false),
+                                collapsed: true,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "paragraph_inline_latex",
+                        make_node(
+                            "p-latex",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::Text,
+                                text: latex_rt,
+                                collapsed: false,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "paragraph_mention",
+                        make_node(
+                            "p-mention",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::Text,
+                                text: mention_rt,
+                                collapsed: false,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "paragraph_reference",
+                        make_node(
+                            "p-ref",
+                            "affine:paragraph",
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::Text,
+                                text: ref_rt,
+                                collapsed: false,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "list_bulleted",
+                        make_node(
+                            "l-bullet",
+                            "affine:list",
+                            BlockContent::List {
+                                kind: ListType::Bulleted,
+                                checked: false,
+                                collapsed: false,
+                                text: rich("bullet", false),
+                                order: None,
+                                numbered_index: None,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "list_todo_checked",
+                        make_node(
+                            "l-todo",
+                            "affine:list",
+                            BlockContent::List {
+                                kind: ListType::Todo,
+                                checked: true,
+                                collapsed: false,
+                                text: rich("todo item", false),
+                                order: None,
+                                numbered_index: None,
+                                text_align: Some(TextAlign::Right),
+                            },
+                        ),
+                    ),
+                    (
+                        "list_numbered",
+                        make_node(
+                            "l-num",
+                            "affine:list",
+                            BlockContent::List {
+                                kind: ListType::Numbered,
+                                checked: false,
+                                collapsed: false,
+                                text: rich("step", false),
+                                order: Some(3),
+                                numbered_index: Some(4),
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                    (
+                        "list_toggle_collapsed",
+                        make_node(
+                            "l-toggle",
+                            "affine:list",
+                            BlockContent::List {
+                                kind: ListType::Toggle,
+                                checked: false,
+                                collapsed: true,
+                                text: rich("toggle", false),
+                                order: None,
+                                numbered_index: None,
+                                text_align: None,
+                            },
+                        ),
+                    ),
+                ];
+
+                let local_collapsed = BTreeSet::from(["p-plain".to_string()]);
+                let local_expanded = BTreeSet::from(["p-h1".to_string()]);
+                let preedit = super::super::TextPreedit {
+                    block_id: "p-plain".into(),
+                    text: rich("ime", false),
+                    hidden_blocks: Vec::new(),
+                };
+                let eq_draft = EquationDraft::Inline {
+                    block_id: "p-plain".into(),
+                    utf16_offset: 0,
+                    latex: "a+b".into(),
+                };
+                let cap_draft = CaptionDraft {
+                    block_id: "p-plain".into(),
+                    text: "cap".into(),
+                };
+
+                for (name, node) in &cases {
+                    for use_dir in [false, true] {
+                        for with_local_fold in [false, true] {
+                            for with_preedit in [false, true] {
+                                for with_eq_draft in [false, true] {
+                                    for with_cap_draft in [false, true] {
+                                        for with_img_preview in [false, true] {
+                                            let input = FlowInput {
+                                                typography: None,
+                                                snapshot: &snap,
+                                                width: 600.0,
+                                                theme: PlaygroundTheme::Light,
+                                                page_titles: &titles,
+                                                images: &images,
+                                                pdf_previews: None,
+                                                doc_directory: use_dir
+                                                    .then_some(&dir as &dyn crate::directory::WorkspaceDocDirectory),
+                                                equation_draft: with_eq_draft.then_some(&eq_draft),
+                                                env_rev: 1,
+                                                direction: Direction::Ltr,
+                                                locale: ui_i18n::Locale::En,
+                                                form_factor: FormFactor::Desktop,
+                                                default_code_line_numbers: None,
+                                                utc_offset_minutes: 480,
+                                                utc_offset_at: None,
+                                            };
+                                            let pass = FlowPass {
+                                                dirty: None,
+                                                input: &input,
+                                                palette: PlaygroundTheme::Light.palette(),
+                                                window,
+                                                direction: Direction::Ltr,
+                                                previous: ui::collections::FxHashMap::default(),
+                                                next: ui::collections::FxHashMap::default(),
+                                                mention_blocks: BTreeSet::new(),
+                                                has_embedded_doc: false,
+                                                has_callout: false,
+                                                folded_ids: BTreeSet::new(),
+                                                database_state: &db_state,
+                                                database_hits: HashMap::new(),
+                                                database_accessibility: HashMap::new(),
+                                                database_authoring_hits: HashMap::new(),
+                                                database_popover_anchors: HashMap::new(),
+                                                database_active_cells: HashMap::new(),
+                                                database_overflow_tabs: HashMap::new(),
+                                                database_view_tabs_max_scroll: HashMap::new(),
+                                                code_preview_blocks: &empty_set,
+                                                local_collapsed: if with_local_fold {
+                                                    &local_collapsed
+                                                } else {
+                                                    &empty_set
+                                                },
+                                                local_expanded: if with_local_fold {
+                                                    &local_expanded
+                                                } else {
+                                                    &empty_set
+                                                },
+                                                focused_table_block: None,
+                                                embed_states: &embeds,
+                                                embeds_shielded: false,
+                                                text_color_override: None,
+                                                container_text_style: &container_style,
+                                                image_resize_preview: with_img_preview
+                                                    .then_some(("p-plain", 320.0, 200.0)),
+                                                caption_draft: with_cap_draft.then_some(&cap_draft),
+                                                blocks: Vec::new(),
+                                                stats: super::super::FlowStats::default(),
+                                                y: 0.0,
+                                                pending_margin: None,
+                                                exact_int_y: true,
+                                                embed_depth: 0,
+                                                visited_embeds: BTreeSet::new(),
+                                                text_preedit: with_preedit.then_some(&preedit),
+                                            };
+                                            let env_fp = pass.env_fingerprint_hash();
+                                            let fast = pass.node_fingerprint_hash_with_env(
+                                                node,
+                                                600.0,
+                                                1,
+                                                TextAlign::Left,
+                                                env_fp,
+                                            );
+                                            let general = pass.node_fingerprint_hash_with_env_general(
+                                                node,
+                                                600.0,
+                                                1,
+                                                TextAlign::Left,
+                                                env_fp,
+                                            );
+                                            assert_eq!(
+                                                fast, general,
+                                                "{name} (dir={use_dir}, fold={with_local_fold}, preedit={with_preedit}, eq={with_eq_draft}, cap={with_cap_draft}, img={with_img_preview})"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("update");
+        });
+    }
+
+    #[test]
+    fn fingerprint_hasher_avoids_length_xor_tail_and_absorbing_collisions() {
+        fn hash_val<T: Hash + ?Sized>(v: &T) -> u64 {
+            let mut h = new_fingerprint_hasher();
+            v.hash(&mut h);
+            h.finish()
+        }
+        fn hash_rt(rt: &RichText) -> u64 {
+            let mut h = new_fingerprint_hasher();
+            rt.shash(&mut h);
+            h.finish()
+        }
+        assert_ne!(hash_val("abaaaaaaa"), hash_val("abaaaaaaaa"));
+        // Regression pair from fixed-seed fallback hashing.
+        assert_ne!(hash_val("FSAKge uajKyowfN"), hash_val("fviiNph0#{jk{b'd"));
+
+        // Regression sentinels from fixed-seed hashers that absorbed earlier state.
+        const PRIOR_SPONGE_SEED: u64 = 0xc0ac_29b7_c97c_50dd;
+        assert_ne!(
+            hash_val(&(1u64, PRIOR_SPONGE_SEED)),
+            hash_val(&(2u64, PRIOR_SPONGE_SEED))
+        );
+        const PRIOR_MIXER_SENTINEL: u64 = 0x8ebc_6af0_9c88_c6e3;
+        assert_ne!(
+            hash_val(&("prefix-a", PRIOR_MIXER_SENTINEL)),
+            hash_val(&("prefix-b", PRIOR_MIXER_SENTINEL))
+        );
+
+        let binary_attr = || {
+            TextAttributes::from([(
+                "unknown".into(),
+                Any::Binary(0x3f84_d5b5_b547_0917_u64.to_ne_bytes().to_vec()),
+            )])
+        };
+        let cat_rt = RichText {
+            plain: "cat".into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("cat".into()),
+                format: Some(binary_attr()),
+            }],
+        };
+        let dog_rt = RichText {
+            plain: "dog".into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("dog".into()),
+                format: Some(binary_attr()),
+            }],
+        };
+        assert_ne!(hash_rt(&cat_rt), hash_rt(&dog_rt));
+
+        let mut embed_items = vec![Any::True; 15];
+        embed_items.push(Any::from(-3604.8589590882025_f64));
+        let make_embed_rt = |prefix: &str| RichText {
+            plain: prefix.into(),
+            delta: vec![
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(prefix.into()),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(embed_items.clone()),
+                    format: None,
+                },
+            ],
+        };
+        assert_ne!(
+            hash_rt(&make_embed_rt("Pay acct 123")),
+            hash_rt(&make_embed_rt("Pay acct 999"))
+        );
+
+        for len in 1usize..=32 {
+            let mut tail_a = vec![b'a'; len];
+            let mut tail_b = vec![b'a'; len];
+            tail_b[len - 1] = b'b';
+            assert_ne!(
+                hash_val(&("p1", tail_a.as_slice())),
+                hash_val(&("p2", tail_a.as_slice())),
+                "prefix absorbed at len {len}"
+            );
+            assert_ne!(
+                hash_val(&("p1", tail_a.as_slice())),
+                hash_val(&("p1", tail_b.as_slice())),
+                "tail byte ignored at len {len}"
+            );
+            tail_a.push(b'a');
+            assert_ne!(
+                hash_val(&("p1", tail_a.as_slice())),
+                hash_val(&("p1", tail_b.as_slice())),
+                "length-xor tail collision at len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn block_flow_layout_recomputes_on_tail_and_binary_attr_edits() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("window");
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let titles = BTreeMap::new();
+                let images = HashMap::new();
+                let make_snap = |text: RichText| PageSnapshot {
+                    doc_id: "doc:collision-guard".into(),
+                    surface_ref_registration: Default::default(),
+                    detached: Vec::new(),
+                    root: Some(BlockNode {
+                        id: "page".into(),
+                        flavour: "affine:page".into(),
+                        version: Some(2),
+                        props: BTreeMap::new(),
+                        content: BlockContent::Page {
+                            title: rich("Title", false),
+                        },
+                        children: vec![BlockNode {
+                            id: "note".into(),
+                            flavour: "affine:note".into(),
+                            version: Some(1),
+                            props: BTreeMap::new(),
+                            content: BlockContent::Note {
+                                display_mode: NoteDisplayMode::Both,
+                                xywh: String::new(),
+                                background: json!(""),
+                                hidden: false,
+                            },
+                            children: vec![make_node(
+                                "p1",
+                                "affine:paragraph",
+                                BlockContent::Paragraph {
+                                    kind: ParagraphType::Text,
+                                    text,
+                                    collapsed: false,
+                                    text_align: None,
+                                },
+                            )],
+                        }],
+                    }),
+                    lookup: Default::default(),
+                };
+                fn make_input<'a>(
+                    snap: &'a PageSnapshot,
+                    titles: &'a BTreeMap<String, String>,
+                    images: &'a HashMap<String, super::super::ImageSlot>,
+                ) -> FlowInput<'a> {
+                    FlowInput {
+                        typography: None,
+                        snapshot: snap,
+                        width: 600.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: titles,
+                        images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 1,
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    }
+                }
+
+                let with_binary_attr = |s: &str| RichText {
+                    plain: s.into(),
+                    delta: vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text(s.into()),
+                        format: Some(TextAttributes::from([(
+                            "unknown".into(),
+                            Any::Binary(0x3f84_d5b5_b547_0917_u64.to_ne_bytes().to_vec()),
+                        )])),
+                    }],
+                };
+                let pairs = [
+                    (
+                        "tail_len_9_10",
+                        rich("abaaaaaaa", false),
+                        rich("abaaaaaaaa", false),
+                    ),
+                    (
+                        "binary_attr_cat_dog",
+                        with_binary_attr("cat"),
+                        with_binary_attr("dog"),
+                    ),
+                    (
+                        "fixed_seed_ascii_16",
+                        rich("FSAKge uajKyowfN", false),
+                        rich("fviiNph0#{jk{b'd", false),
+                    ),
+                ];
+                for (name, rt_a, rt_b) in pairs {
+                    let snap_a = make_snap(rt_a);
+                    let snap_b = make_snap(rt_b);
+                    let in_a = make_input(&snap_a, &titles, &images);
+                    let in_b = make_input(&snap_b, &titles, &images);
+
+                    let mut flow = BlockFlow::new();
+                    let _ = flow.layout(&in_a, window);
+
+                    let forward = flow.layout(&in_b, window);
+                    let cold_b = BlockFlow::new().layout(&in_b, window);
+                    assert_eq!(forward.stats.laid_out, 1, "{name} forward");
+                    let fwd_blk = forward.block("p1").expect("p1");
+                    let cold_b_blk = cold_b.block("p1").expect("p1");
+                    assert_eq!(fwd_blk.body.plain, cold_b_blk.body.plain, "{name} forward");
+                    assert_eq!(
+                        fwd_blk.body.plain.encode_utf16().count(),
+                        cold_b_blk.body.plain.encode_utf16().count(),
+                        "{name} forward utf16"
+                    );
+
+                    let backward = flow.layout(&in_a, window);
+                    let cold_a = BlockFlow::new().layout(&in_a, window);
+                    assert_eq!(backward.stats.laid_out, 1, "{name} backward");
+                    let bwd_blk = backward.block("p1").expect("p1");
+                    let cold_a_blk = cold_a.block("p1").expect("p1");
+                    assert_eq!(bwd_blk.body.plain, cold_a_blk.body.plain, "{name} backward");
+                    assert_eq!(
+                        bwd_blk.body.plain.encode_utf16().count(),
+                        cold_a_blk.body.plain.encode_utf16().count(),
+                        "{name} backward utf16"
+                    );
+                }
+            })
+            .expect("update");
+        });
     }
 }

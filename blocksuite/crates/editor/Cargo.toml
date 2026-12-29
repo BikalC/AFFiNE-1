@@ -15,9 +15,11 @@ harness = ["ui/harness", "ui-kit/harness"]
 preview-typst = ["blocksuite-preview/typst"]
 
 [dependencies]
+ahash.workspace = true
 anyhow.workspace = true
 blocksuite-playground-doc = { path = "../doc", default-features = false }
 fontdb.workspace = true
+getrandom.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

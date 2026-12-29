@@ -738,10 +738,12 @@ dependencies = [
 name = "blocksuite-editor"
 version = "0.1.0"
 dependencies = [
+ "ahash 0.8.12",
  "anyhow",
  "blocksuite-playground-doc",
  "blocksuite-preview",
  "fontdb",
+ "getrandom 0.3.4",
  "icu_segmenter",
  "image",
  "js-sys",

@@ -80,7 +80,7 @@ impl SurfaceRefReverseIndex {
 
     pub(super) fn rebuild(
         &mut self,
-        bodies: &std::collections::HashMap<String, (u64, Rc<BlockBody>)>,
+        bodies: &ui::collections::FxHashMap<String, (u64, Rc<BlockBody>)>,
         input: &FlowInput<'_>,
     ) {
         self.projected_notes.clear();
