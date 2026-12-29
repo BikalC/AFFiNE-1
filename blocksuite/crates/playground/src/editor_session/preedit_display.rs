@@ -508,8 +508,11 @@ mod tests {
     use super::*;
     use crate::{DocState, HOME_PAGE_ID};
 
-    #[test]
-    fn preedit_from_a_code_block_removes_the_range_and_leaves_no_index_of_the_old_tree() {
+    fn setup_code_and_paragraphs_view() -> (
+        std::rc::Rc<ui::HeadlessPlatform>,
+        ui::ApplicationHandle,
+        ui::WindowHandle<PlaygroundView>,
+    ) {
         let mut doc = DocState::new(HOME_PAGE_ID, 17).unwrap();
         doc.workspace.create_page(HOME_PAGE_ID, "Doc", 0).unwrap();
         let page = doc.workspace.page_mut(HOME_PAGE_ID).unwrap();
@@ -550,35 +553,51 @@ mod tests {
                 .unwrap()
         });
         platform.windows()[0].request_frame();
-        let check = |view: &mut PlaygroundView, w: &mut Window, cx: &mut Context<_>| {
-            let selection = DocumentSelection {
-                anchor: DocPoint::new("code", 2),
-                focus: DocPoint::new("p67", 2),
-            };
-            view.select_document_range(selection, w, cx);
-            view.replace_and_mark_text_in_range(None, "ni", None, w, cx);
-            // The page is long enough for an index, and the shown copy is not.
-            assert!(view.page_snapshot().unwrap().ensure_indexed());
-            let shown = view.preedit_snapshot().unwrap();
-            assert!(!shown.ensure_indexed());
-            let note = shown.block("note").unwrap();
-            let ids: Vec<_> = note.children.iter().map(|node| &*node.id).collect();
-            assert_eq!(ids, ["code", "p68", "p69"]);
+        (platform, app, window)
+    }
 
-            // Reversed cross-block Page selection normalizes start/end in preedit_presence_shift
-            // and clears to None once composition is cancelled.
-            view.clear_composition(w, cx);
-            view.select_document_range(
-                DocumentSelection {
-                    anchor: DocPoint::new("p3", 2),
-                    focus: DocPoint::new("p1", 1),
-                },
-                w,
-                cx,
-            );
-            view.replace_and_mark_text_in_range(None, "你好", None, w, cx);
-        };
-        app.update(|cx| window.update(cx, check).unwrap());
+    #[test]
+    fn preedit_from_a_code_block_removes_the_range_and_leaves_no_index_of_the_old_tree() {
+        let (_platform, app, window) = setup_code_and_paragraphs_view();
+        app.update(|cx| {
+            window
+                .update(cx, |view, w, cx| {
+                    let selection = DocumentSelection {
+                        anchor: DocPoint::new("code", 2),
+                        focus: DocPoint::new("p67", 2),
+                    };
+                    view.select_document_range(selection, w, cx);
+                    view.replace_and_mark_text_in_range(None, "ni", None, w, cx);
+                    // The page is long enough for an index, and the shown copy is not.
+                    assert!(view.page_snapshot().unwrap().ensure_indexed());
+                    let shown = view.preedit_snapshot().unwrap();
+                    assert!(!shown.ensure_indexed());
+                    let note = shown.block("note").unwrap();
+                    let ids: Vec<_> = note.children.iter().map(|node| &*node.id).collect();
+                    assert_eq!(ids, ["code", "p68", "p69"]);
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn reversed_cross_block_preedit_normalizes_presence_shift_and_clears_on_cancel() {
+        let (platform, app, window) = setup_code_and_paragraphs_view();
+        app.update(|cx| {
+            window
+                .update(cx, |view, w, cx| {
+                    view.select_document_range(
+                        DocumentSelection {
+                            anchor: DocPoint::new("p3", 2),
+                            focus: DocPoint::new("p1", 1),
+                        },
+                        w,
+                        cx,
+                    );
+                    view.replace_and_mark_text_in_range(None, "你好", None, w, cx);
+                })
+                .unwrap();
+        });
         platform.windows()[0].request_frame();
         platform.run_until_parked();
         app.update(|cx| {

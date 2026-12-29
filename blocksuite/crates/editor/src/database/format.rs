@@ -70,6 +70,7 @@ pub fn format_number_cell(value: f64, data: &serde_json::Value) -> String {
 }
 
 /// Format a numeric database cell matching `0.27.5` `property-presets/number/utils/formatter.ts`,
+/// using JS `Intl.NumberFormat` default `halfExpand` rounding (ties round away from zero),
 /// wrapped in `BidiIsolation::LtrIsolate`.
 pub fn format_database_number(value: f64, format: &str, decimals: Option<usize>) -> String {
     if !value.is_finite() {
@@ -77,27 +78,27 @@ pub fn format_database_number(value: f64, format: &str, decimals: Option<usize>)
     }
     let negative = value.is_sign_negative() && value != 0.0;
     let abs = value.abs();
-    let (prefix, suffix, scaled, use_commas, default_decimals) = match format {
-        "numberWithCommas" => ("", "", abs, true, None),
-        "percent" => ("", "%", abs * 100.0, false, Some(0)),
-        "currencyUSD" => ("$", "", abs, true, Some(2)),
-        "currencyEUR" => ("\u{20AC}", "", abs, true, Some(2)),
-        "currencyGBP" => ("\u{00A3}", "", abs, true, Some(2)),
-        "currencyCNY" => ("\u{00A5}", "", abs, true, Some(2)),
-        "currencyYen" => ("\u{00A5}", "", abs, true, Some(0)),
-        "currencyINR" => ("\u{20B9}", "", abs, true, Some(2)),
-        _ => ("", "", abs, false, None),
+    let (prefix, suffix, shift_10, use_commas, default_decimals) = match format {
+        "numberWithCommas" => ("", "", 0, true, None),
+        "percent" => ("", "%", 2, false, Some(0)),
+        "currencyUSD" => ("$", "", 0, true, Some(2)),
+        "currencyEUR" => ("\u{20AC}", "", 0, true, Some(2)),
+        "currencyGBP" => ("\u{00A3}", "", 0, true, Some(2)),
+        "currencyCNY" => ("\u{00A5}", "", 0, true, Some(2)),
+        "currencyYen" => ("\u{00A5}", "", 0, true, Some(0)),
+        "currencyINR" => ("\u{20B9}", "", 0, true, Some(2)),
+        _ => ("", "", 0, false, None),
     };
     let formatted_num = match decimals.or(default_decimals) {
         Some(d) => {
-            let s = format!("{scaled:.d$}");
+            let s = format_half_expand(abs, shift_10, d);
             if use_commas { insert_commas(&s) } else { s }
         }
         None => {
-            let s = if (scaled.fract()).abs() < 1e-9 {
-                format!("{scaled:.0}")
+            let s = if abs.fract().abs() < 1e-9 {
+                format_half_expand(abs, shift_10, 0)
             } else {
-                let raw = format!("{scaled:.4}");
+                let raw = format_half_expand(abs, shift_10, 4);
                 raw.trim_end_matches('0').trim_end_matches('.').to_string()
             };
             if use_commas { insert_commas(&s) } else { s }
@@ -105,6 +106,61 @@ pub fn format_database_number(value: f64, format: &str, decimals: Option<usize>)
     };
     let sign = if negative { "-" } else { "" };
     isolate_ltr(&format!("{sign}{prefix}{formatted_num}{suffix}"))
+}
+
+/// Format a finite non-negative number scaled by `10^shift_10` to `decimals` fractional
+/// places using `halfExpand` rounding (ties round away from zero), matching JS
+/// `Intl.NumberFormat` default rounding without binary-float scaling drift.
+fn format_half_expand(abs: f64, shift_10: usize, decimals: usize) -> String {
+    let raw = abs.to_string();
+    let (raw_int, raw_frac) = raw.split_once('.').unwrap_or((raw.as_str(), ""));
+    let mut digits = Vec::with_capacity(raw_int.len() + raw_frac.len() + shift_10 + decimals + 1);
+    digits.extend_from_slice(raw_int.as_bytes());
+    digits.extend_from_slice(raw_frac.as_bytes());
+
+    let mut point = raw_int.len() + shift_10;
+    if point > digits.len() {
+        digits.resize(point, b'0');
+    }
+    let first_nonzero = digits[..point]
+        .iter()
+        .position(|&b| b != b'0')
+        .unwrap_or(point.saturating_sub(1));
+    if first_nonzero > 0 {
+        digits.drain(..first_nonzero);
+        point -= first_nonzero;
+    }
+
+    let target_len = point + decimals;
+    if digits.len() <= target_len {
+        digits.resize(target_len, b'0');
+    } else {
+        let round_up = digits[target_len] >= b'5';
+        digits.truncate(target_len);
+        if round_up {
+            let mut carry = true;
+            for d in digits.iter_mut().rev() {
+                if *d < b'9' {
+                    *d += 1;
+                    carry = false;
+                    break;
+                }
+                *d = b'0';
+            }
+            if carry {
+                digits.insert(0, b'1');
+                point += 1;
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(digits.len() + 1);
+    out.push_str(std::str::from_utf8(&digits[..point]).unwrap_or("0"));
+    if decimals > 0 {
+        out.push('.');
+        out.push_str(std::str::from_utf8(&digits[point..]).unwrap_or(""));
+    }
+    out
 }
 
 fn insert_commas(num: &str) -> String {
@@ -405,6 +461,76 @@ mod tests {
         assert_eq!(
             resolve_rich_text_query(&aliased_rt, &other_titles),
             "Pinned Alias"
+        );
+    }
+
+    #[test]
+    fn format_database_number_rounds_half_expand_across_all_nine_formats() {
+        let cases = [
+            ("number", 1200.25, Some(1), "1200.3", "-1200.3"),
+            ("numberWithCommas", 1200.25, Some(1), "1,200.3", "-1,200.3"),
+            ("percent", 0.1225, Some(1), "12.3%", "-12.3%"),
+            ("currencyUSD", 1200.25, Some(1), "$1,200.3", "-$1,200.3"),
+            (
+                "currencyEUR",
+                1200.25,
+                Some(1),
+                "\u{20AC}1,200.3",
+                "-\u{20AC}1,200.3",
+            ),
+            (
+                "currencyGBP",
+                1200.25,
+                Some(1),
+                "\u{00A3}1,200.3",
+                "-\u{00A3}1,200.3",
+            ),
+            (
+                "currencyCNY",
+                1200.25,
+                Some(1),
+                "\u{00A5}1,200.3",
+                "-\u{00A5}1,200.3",
+            ),
+            (
+                "currencyYen",
+                1200.5,
+                Some(0),
+                "\u{00A5}1,201",
+                "-\u{00A5}1,201",
+            ),
+            (
+                "currencyINR",
+                1200.25,
+                Some(1),
+                "\u{20B9}1,200.3",
+                "-\u{20B9}1,200.3",
+            ),
+        ];
+        for (format, value, decimals, expected_pos, expected_neg) in cases {
+            assert_eq!(
+                format_database_number(value, format, decimals),
+                isolate_ltr(expected_pos),
+                "positive halfExpand for {format}"
+            );
+            assert_eq!(
+                format_database_number(-value, format, decimals),
+                isolate_ltr(expected_neg),
+                "negative halfExpand for {format}"
+            );
+        }
+        // Carry propagation and exact decimal percent scaling (0.145 * 100 == 14.5 -> 15%).
+        assert_eq!(
+            format_database_number(999.95, "currencyUSD", Some(1)),
+            isolate_ltr("$1,000.0")
+        );
+        assert_eq!(
+            format_database_number(0.145, "percent", Some(0)),
+            isolate_ltr("15%")
+        );
+        assert_eq!(
+            format_database_number(-0.145, "percent", Some(0)),
+            isolate_ltr("-15%")
         );
     }
 }

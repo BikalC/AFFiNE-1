@@ -521,7 +521,7 @@ mod tests {
         assert!(res.doc_mutated);
         let (edited_sheet, edited_cell, _) = read_entry(&session);
         assert_eq!(edited_sheet, edited_cell);
-        assert_eq!(edited_sheet, "\u{2066}$1,200.2\u{2069}");
+        assert_eq!(edited_sheet, "\u{2066}$1,200.3\u{2069}");
 
         session.undo().unwrap().expect("undo decimal change");
         let (undone_sheet, undone_cell, undone_data) = read_entry(&session);

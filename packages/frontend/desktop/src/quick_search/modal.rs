@@ -4,9 +4,9 @@ use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use blocksuite_editor::inline_input::Utf16ImeBuffer;
 use ui::{
-    AnyElement, App, Context, CursorStyle, ElementId, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
-    Window, div, px, svg,
+    AnyElement, App, Context, CursorStyle, DispatchPhase, ElementId, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
 use ui_tokens::FONT_SANS;
 
@@ -607,6 +607,13 @@ impl RenderOnce for QuickSearchModal {
         }
         let scrollbar_shell = self.shell.clone();
         let accepts_input = self.presence.accepts_input;
+        let drag_gen = state.quick_search.scrollbar_drag_generation.clone();
+        if !accepts_input {
+            drag_gen.set(None);
+        }
+        let gen_for_events = drag_gen.clone();
+        let gen_for_range = drag_gen.clone();
+        let gen_for_scroll = drag_gen;
         let modal = div()
             .id("desktop.qs.modal")
             .snapshot(
@@ -627,6 +634,48 @@ impl RenderOnce for QuickSearchModal {
             .child(
                 results
                     .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                let down_gen = gen_for_events.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseDownEvent, phase, _, _| {
+                                        if accepts_input
+                                            && phase == DispatchPhase::Capture
+                                            && event.button == MouseButton::Left
+                                        {
+                                            down_gen.set(Some(generation));
+                                        }
+                                    },
+                                );
+                                let move_gen = gen_for_events.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseMoveEvent, phase, window, _| {
+                                        if phase == DispatchPhase::Capture
+                                            && event.pressed_button != Some(MouseButton::Left)
+                                            && move_gen.take().is_some()
+                                        {
+                                            window.refresh();
+                                        }
+                                    },
+                                );
+                                let up_gen = gen_for_events.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseUpEvent, phase, window, _| {
+                                        if phase == DispatchPhase::Capture
+                                            && event.button == MouseButton::Left
+                                            && up_gen.take().is_some()
+                                        {
+                                            window.refresh();
+                                        }
+                                    },
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size(px(0.0)),
+                    )
+                    .child(
                         div()
                             .absolute()
                             .top(px(-scroll_y))
@@ -642,7 +691,16 @@ impl RenderOnce for QuickSearchModal {
                         ui::ViewElement::new(ui_kit::vertical_scrollbar::VerticalScrollbar {
                             id: "desktop.qs.scrollbar",
                             thumb_id: ui::snap_id!("desktop.qs.scrollbar.thumb"),
-                            range: move || (scroll_y, max_scroll),
+                            range: move || {
+                                if gen_for_range
+                                    .get()
+                                    .is_some_and(|pressed| pressed != generation)
+                                {
+                                    (scroll_y, 0.0)
+                                } else {
+                                    (scroll_y, max_scroll)
+                                }
+                            },
                             thumb: crate::theme_color(
                                 tokens,
                                 "--affine-divider-color",
@@ -658,7 +716,11 @@ impl RenderOnce for QuickSearchModal {
                             now_ms: crate::motion::now_ms(app),
                             policy: crate::motion::policy(app),
                             on_scroll: move |offset: f32, _window: &mut Window, app: &mut App| {
-                                if !accepts_input {
+                                if !accepts_input
+                                    || gen_for_scroll
+                                        .get()
+                                        .is_some_and(|pressed| pressed != generation)
+                                {
                                     return;
                                 }
                                 let next = offset.clamp(0.0, max_scroll);
@@ -2560,5 +2622,136 @@ mod tests {
                     .expect("desktop view");
             });
         }
+    }
+
+    #[test]
+    fn quick_search_scrollbar_drag_does_not_carry_over_across_query_generation_change() {
+        let (app, handle, mut window) =
+            open_test_shell_with_state(scale_search_state(ThemeMode::Light));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.open_search(window, cx);
+                })
+                .expect("desktop view");
+        });
+        window.request_frame();
+
+        let (hover_x, hover_y) = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let b = window.frame_snapshot().elements["desktop.qs.results"].bounds;
+                    (b.x + 24.0, b.y + 24.0)
+                })
+                .expect("desktop view")
+        });
+        window.dispatch_input(PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position: point(px(hover_x), px(hover_y)),
+            pressed_button: None,
+            modifiers: ui::Modifiers::none(),
+        }));
+        window.request_frame();
+
+        // Grab the scrollbar thumb in the initial query generation.
+        let (thumb_x, thumb_y, results_bottom, gen_before) = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    let thumb = elements["desktop.qs.scrollbar.thumb"].bounds;
+                    let results = elements["desktop.qs.results"].bounds;
+                    (
+                        thumb.x + thumb.width * 0.5,
+                        thumb.y + thumb.height * 0.5,
+                        results.y + results.height - 8.0,
+                        shell.state.quick_search.block_query.generation,
+                    )
+                })
+                .expect("desktop view")
+        });
+        window.dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(thumb_x), px(thumb_y)),
+            modifiers: ui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        window.request_frame();
+
+        // While still holding the mouse button, type a new query (advancing block_query.generation).
+        let mut input = window.take_input_handler().expect("search input");
+        input.replace_text_in_range(None, "scale");
+        window.set_input_handler(input);
+        window.request_frame();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(
+                        shell.state.quick_search.block_query.generation > gen_before,
+                        "changing query must advance block_query.generation"
+                    );
+                    assert_eq!(shell.state.quick_search.scroll_y, 0.0);
+                })
+                .expect("desktop view");
+        });
+
+        // Continuing to drag with the old press must not scroll the new generation's list.
+        window.dispatch_input(PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position: point(px(thumb_x), px(results_bottom)),
+            pressed_button: Some(ui::MouseButton::Left),
+            modifiers: ui::Modifiers::none(),
+        }));
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert_eq!(
+                        shell.state.quick_search.scroll_y, 0.0,
+                        "stale scrollbar grab from an older query generation must not scroll new results"
+                    );
+                })
+                .expect("desktop view");
+        });
+
+        // Releasing and starting a fresh drag in the new generation scrolls normally.
+        window.dispatch_input(PlatformInput::MouseUp(ui::MouseUpEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(thumb_x), px(results_bottom)),
+            modifiers: ui::Modifiers::none(),
+            click_count: 1,
+        }));
+        window.request_frame();
+        let (new_thumb_x, new_thumb_y) = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let thumb =
+                        window.frame_snapshot().elements["desktop.qs.scrollbar.thumb"].bounds;
+                    (thumb.x + thumb.width * 0.5, thumb.y + thumb.height * 0.5)
+                })
+                .expect("desktop view")
+        });
+        window.dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(new_thumb_x), px(new_thumb_y)),
+            modifiers: ui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        window.dispatch_input(PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position: point(px(new_thumb_x), px(results_bottom)),
+            pressed_button: Some(ui::MouseButton::Left),
+            modifiers: ui::Modifiers::none(),
+        }));
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(
+                        shell.state.quick_search.scroll_y > 0.0,
+                        "fresh scrollbar drag after release must scroll the new query results"
+                    );
+                })
+                .expect("desktop view");
+        });
     }
 }

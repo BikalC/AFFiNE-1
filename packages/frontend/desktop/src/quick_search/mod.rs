@@ -233,6 +233,9 @@ pub struct QuickSearchState {
     block_query: BlockQuery,
     block_source: Option<BlockSearchSource>,
     results_cache: query::QuickSearchCacheSlot,
+    /// Query generation in which the current scrollbar drag press started, cleared on release
+    /// and session reset.
+    pub(super) scrollbar_drag_generation: Rc<Cell<Option<u64>>>,
 }
 
 impl Default for QuickSearchState {
@@ -256,6 +259,7 @@ impl Default for QuickSearchState {
             block_query: BlockQuery::default(),
             block_source: None,
             results_cache: query::QuickSearchCacheSlot::default(),
+            scrollbar_drag_generation: Rc::new(Cell::new(None)),
         }
     }
 }
@@ -263,6 +267,7 @@ impl Default for QuickSearchState {
 impl QuickSearchState {
     fn reset_session(&mut self) {
         self.block_query.reset();
+        self.scrollbar_drag_generation.set(None);
         self.query.clear();
         self.last_pointer_pos = None;
         self.selected_index = 0;

@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use blocksuite_editor::{
     clipboard::sanitize::sanitize_url,
-    database::{format_database_date, format_database_number, format_database_progress},
+    database::{format_database_date, format_database_progress, format_number_cell},
 };
 use blocksuite_playground_doc::read::{
     DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseRow, DatabaseSelectOption, RichText,
@@ -493,13 +493,9 @@ fn database_number(column: &DatabaseColumn, cell: &DatabaseCellValue) -> String 
     let formatted = match column.column_type.as_str() {
         "date" => cell.as_i64().map(|ms| format_database_date(ms, 0)),
         "progress" => cell.as_i64().map(|raw| format_database_progress(raw).1),
-        "number" => cell.as_f64().map(|value| {
-            let format = column.data["format"].as_str().unwrap_or("number");
-            let decimal = column.data["decimal"]
-                .as_u64()
-                .map(|digits| digits.min(20) as usize);
-            format_database_number(value, format, decimal)
-        }),
+        "number" => cell
+            .as_f64()
+            .map(|value| format_number_cell(value, &column.data)),
         _ => None,
     };
     formatted.unwrap_or_default()
@@ -527,4 +523,35 @@ pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     write_html_escaped(&mut out, text);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn database_number_uses_format_number_cell_when_decimal_is_omitted() {
+        let missing_decimal = DatabaseColumn {
+            id: "cost".into(),
+            column_type: "number".into(),
+            name: "Cost".into(),
+            data: json!({ "format": "currencyUSD" }),
+        };
+        assert_eq!(
+            database_number(&missing_decimal, &DatabaseCellValue::Number(1200.25)),
+            "\u{2066}$1,200\u{2069}"
+        );
+
+        let one_decimal = DatabaseColumn {
+            id: "cost".into(),
+            column_type: "number".into(),
+            name: "Cost".into(),
+            data: json!({ "format": "currencyUSD", "decimal": 1 }),
+        };
+        assert_eq!(
+            database_number(&one_decimal, &DatabaseCellValue::Number(1200.25)),
+            "\u{2066}$1,200.3\u{2069}"
+        );
+    }
 }
