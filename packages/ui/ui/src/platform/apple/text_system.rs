@@ -81,6 +81,8 @@ struct AppleTextSystemState {
     postscript_names_by_font_id: HashMap<FontId, String>,
     sized_fonts: crate::platform::apple::fast::text_system::SizedFonts,
     native_font_ids: crate::platform::apple::fast::text_system::NativeFontIds,
+    font_vertical_metrics: crate::platform::apple::fast::text_system::FontVerticalMetrics,
+    run_scratch: crate::platform::apple::fast::text_system::RunScratch,
     color_bitmap_fonts: crate::platform::apple::fast::color_bitmap_fonts::ColorBitmapFonts,
 }
 
@@ -97,6 +99,9 @@ impl AppleTextSystem {
             postscript_names_by_font_id: HashMap::default(),
             sized_fonts: crate::platform::apple::fast::text_system::SizedFonts::default(),
             native_font_ids: crate::platform::apple::fast::text_system::NativeFontIds::default(),
+            font_vertical_metrics:
+                crate::platform::apple::fast::text_system::FontVerticalMetrics::default(),
+            run_scratch: crate::platform::apple::fast::text_system::RunScratch::default(),
             color_bitmap_fonts:
                 crate::platform::apple::fast::color_bitmap_fonts::ColorBitmapFonts::default(),
         }))
@@ -425,6 +430,7 @@ impl AppleTextSystemState {
                 .is_some()
             {
                 self.native_font_ids.clear();
+                self.sized_fonts.invalidate_resolved();
             }
             self.postscript_names_by_font_id
                 .insert(font_id, postscript_name);
@@ -653,13 +659,40 @@ impl AppleTextSystemState {
         font_size: Pixels,
         font_runs: &[FontRun],
     ) -> LineLayout {
-        // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
-        let mut string = CFMutableAttributedString::new();
+        use crate::platform::apple::fast::text_system as fast;
+
         let mut max_ascent = 0.0f32;
         let mut max_descent = 0.0f32;
-
         let text_is_ascii = text.is_ascii();
-        {
+        let mut single_run_cache: Option<(FontId, usize, Option<(FontId, bool)>)> = None;
+
+        let line = if let [run] = font_runs {
+            let font = &self.fonts[run.font_id.0];
+            let vm = self.font_vertical_metrics.get(run.font_id, font);
+            let font_scale = f32::from(font_size) / vm.units_per_em;
+            max_ascent = max_ascent.max(vm.ascent * font_scale);
+            max_descent = max_descent.max(-vm.descent * font_scale);
+
+            let text_run = &text[..run.len];
+            if text_run.is_empty() {
+                return LineLayout {
+                    runs: Vec::new(),
+                    font_size,
+                    width: px(0.0),
+                    ascent: max_ascent.into(),
+                    descent: max_descent.into(),
+                    len: text.len(),
+                    base_direction: crate::BaseDirection::Ltr,
+                };
+            }
+            let (font_ptr, attrs_ref, resolved) =
+                self.sized_fonts
+                    .get_single_run(run.font_id, font, font_size);
+            single_run_cache = Some((run.font_id, font_ptr, resolved));
+            unsafe { fast::create_single_run_line(text_run, attrs_ref) }
+        } else {
+            // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
+            let mut string = CFMutableAttributedString::new();
             // Restrict to Arabic/Syriac/Thaana/NKo blocks and Arabic presentation forms
             // (excluding U+FE0F emoji variation selectors and CJK compatibility forms).
             let contains_joining_rtl = font_runs.len() > 1
@@ -672,7 +705,7 @@ impl AppleTextSystemState {
                             | '\u{FE70}'..='\u{FEFC}'
                     )
                 });
-            let mut text = text;
+            let mut rem_text = text;
             // CoreText merges adjacent runs that end up in equal fonts, including runs of
             // different fonts that fall back to the same one, so every other run that inserts
             // text is set a hair larger to keep ligatures from forming across them. The first
@@ -688,7 +721,7 @@ impl AppleTextSystemState {
             let mut prev_nudged = false;
             for run in font_runs {
                 let text_run;
-                (text_run, text) = text.split_at(run.len);
+                (text_run, rem_text) = rem_text.split_at(run.len);
 
                 let utf16_start = string.char_len(); // insert at end of string
                 // note: replace_str may silently ignore codepoints it dislikes (e.g., BOM at start of string)
@@ -699,10 +732,10 @@ impl AppleTextSystemState {
                 let cf_range = CFRange::init(utf16_start, length);
                 let font = &self.fonts[run.font_id.0];
 
-                let font_metrics = font.metrics();
-                let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
-                max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
-                max_descent = max_descent.max(-font_metrics.descent * font_scale);
+                let vm = self.font_vertical_metrics.get(run.font_id, font);
+                let font_scale = f32::from(font_size) / vm.units_per_em;
+                max_ascent = max_ascent.max(vm.ascent * font_scale);
+                max_descent = max_descent.max(-vm.descent * font_scale);
 
                 let preserve_rtl_joining =
                     contains_joining_rtl && prev_font_id == Some(run.font_id);
@@ -711,7 +744,7 @@ impl AppleTextSystemState {
                 } else {
                     break_ligature
                 };
-                let font_size = if use_nudged {
+                let run_font_size = if use_nudged {
                     px(f32::from(font_size).next_up())
                 } else {
                     font_size
@@ -720,12 +753,7 @@ impl AppleTextSystemState {
                     string.set_attribute(
                         cf_range,
                         kCTFontAttributeName,
-                        crate::platform::apple::fast::text_system::SizedFonts::get(
-                            &mut self.sized_fonts,
-                            run.font_id,
-                            font,
-                            font_size,
-                        ),
+                        self.sized_fonts.get(run.font_id, font, run_font_size),
                     );
                 }
                 if length > 0 {
@@ -736,73 +764,104 @@ impl AppleTextSystemState {
                     prev_font_id = Some(run.font_id);
                 }
             }
-        }
-        // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
-        let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
-        let glyph_runs = line.glyph_runs();
-        let mut runs = <Vec<ShapedRun>>::with_capacity(glyph_runs.len() as usize);
-        let mut ix_converter = StringIndexConverter::new(text);
-        for run in glyph_runs.into_iter() {
-            let Some(attributes) = run.attributes() else {
-                continue;
-            };
-            let Some(font_attr) = (unsafe { attributes.find(kCTFontAttributeName) }) else {
-                continue;
-            };
-            let font_ptr = font_attr.as_CFTypeRef() as usize;
-            let font_id = if let Some(font_id) = self.native_font_ids.get(font_ptr) {
-                font_id
-            } else {
-                let Some(font) = font_attr.downcast::<CTFont>() else {
-                    continue;
-                };
-                let font_id = self.id_for_native_font(&font);
-                self.native_font_ids.insert(font_ptr, font, font_id);
-                font_id
-            };
-            let is_emoji = self.is_emoji(font_id);
+            CTLine::new_with_attributed_string(string.as_concrete_TypeRef())
+        };
 
+        // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
+        let (glyph_runs, run_count) = fast::line_glyph_runs(&line);
+        let mut runs = <Vec<ShapedRun>>::with_capacity(run_count);
+        let mut ix_converter = StringIndexConverter::new(text);
+        for run_idx in 0..run_count {
+            let run_ref = unsafe { fast::run_at(glyph_runs, run_idx) };
+            let Some(font_val) = (unsafe { fast::run_font_ptr(run_ref) }) else {
+                continue;
+            };
+            let font_ptr = font_val as usize;
+            let (font_id, is_emoji) = match single_run_cache {
+                Some((_, cached_ptr, Some(resolved))) if font_ptr == cached_ptr => resolved,
+                _ => {
+                    let resolved = if let Some(cached) = self.native_font_ids.get(font_ptr) {
+                        cached
+                    } else {
+                        let Some(font) = (unsafe { fast::downcast_ct_font(font_val) }) else {
+                            continue;
+                        };
+                        let font_id = self.id_for_native_font(&font);
+                        let is_emoji = self.is_emoji(font_id);
+                        self.native_font_ids
+                            .insert(font_ptr, font, font_id, is_emoji);
+                        (font_id, is_emoji)
+                    };
+                    if let Some((input_font_id, cached_ptr, None)) = single_run_cache
+                        && font_ptr == cached_ptr
+                    {
+                        self.sized_fonts.set_resolved(
+                            input_font_id,
+                            font_size,
+                            resolved.0,
+                            resolved.1,
+                        );
+                        single_run_cache = Some((input_font_id, cached_ptr, Some(resolved)));
+                    }
+                    resolved
+                }
+            };
+
+            let (run_glyphs, run_positions, run_indices) =
+                unsafe { self.run_scratch.read_run(run_ref) };
             let glyphs = match runs.last_mut() {
-                Some(run) if run.font_id == font_id => &mut run.glyphs,
+                Some(run) if run.font_id == font_id => {
+                    run.glyphs.reserve(run_glyphs.len());
+                    &mut run.glyphs
+                }
                 _ => {
                     runs.push(ShapedRun {
                         font_id,
-                        glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
+                        glyphs: Vec::with_capacity(run_glyphs.len()),
                         bidi_level: 0,
                     });
-                    &mut runs.last_mut().unwrap().glyphs
+                    let Some(last) = runs.last_mut() else {
+                        continue;
+                    };
+                    &mut last.glyphs
                 }
             };
-            for ((&glyph_id, position), &glyph_utf16_ix) in run
-                .glyphs()
+            let glyph_iter = run_glyphs
                 .iter()
-                .zip(run.positions().iter())
-                .zip(run.string_indices().iter())
-            {
-                let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap_or(0);
-                let index = if text_is_ascii {
-                    glyph_utf16_ix.min(text.len())
-                } else {
+                .zip(run_positions.iter())
+                .zip(run_indices.iter());
+            if text_is_ascii {
+                let text_len = text.len();
+                glyphs.extend(glyph_iter.map(|((&glyph_id, position), &glyph_utf16_ix)| {
+                    let index = usize::try_from(glyph_utf16_ix).unwrap_or(0).min(text_len);
+                    ShapedGlyph {
+                        id: GlyphId(glyph_id as u32),
+                        position: point(position.x as f32, position.y as f32).map(px),
+                        index,
+                        is_emoji,
+                    }
+                }));
+            } else {
+                glyphs.extend(glyph_iter.map(|((&glyph_id, position), &glyph_utf16_ix)| {
+                    let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap_or(0);
                     if ix_converter.utf16_ix > glyph_utf16_ix {
                         // The index converter can only seek forward, so restart from zero.
                         ix_converter = StringIndexConverter::new(text);
                     }
                     ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
-                    ix_converter.utf8_ix
-                };
-                glyphs.push(ShapedGlyph {
-                    id: GlyphId(glyph_id as u32),
-                    position: point(position.x as f32, position.y as f32).map(px),
-                    index,
-                    is_emoji,
-                });
+                    ShapedGlyph {
+                        id: GlyphId(glyph_id as u32),
+                        position: point(position.x as f32, position.y as f32).map(px),
+                        index: ix_converter.utf8_ix,
+                        is_emoji,
+                    }
+                }));
             }
         }
-        let typographic_bounds = line.get_typographic_bounds();
         LineLayout {
             runs,
             font_size,
-            width: typographic_bounds.width.into(),
+            width: fast::line_width(&line).into(),
             ascent: max_ascent.into(),
             descent: max_descent.into(),
             len: text.len(),
@@ -830,14 +889,28 @@ impl<'a> StringIndexConverter<'a> {
     }
 
     fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
-        for (ix, c) in self.text[self.utf8_ix..].char_indices() {
-            if self.utf16_ix >= utf16_target {
-                self.utf8_ix += ix;
-                return;
+        let bytes = self.text.as_bytes();
+        let len = bytes.len();
+        let mut utf8 = self.utf8_ix;
+        let mut utf16 = self.utf16_ix;
+        while utf16 < utf16_target && utf8 < len {
+            let b = bytes[utf8];
+            if b < 0x80 {
+                utf8 += 1;
+                utf16 += 1;
+            } else if b < 0xE0 {
+                utf8 += 2;
+                utf16 += 1;
+            } else if b < 0xF0 {
+                utf8 += 3;
+                utf16 += 1;
+            } else {
+                utf8 += 4;
+                utf16 += 2;
             }
-            self.utf16_ix += c.len_utf16();
         }
-        self.utf8_ix = self.text.len();
+        self.utf8_ix = utf8.min(len);
+        self.utf16_ix = utf16;
     }
 }
 
@@ -1364,15 +1437,18 @@ mod tests {
         let first_ptr = first_ct.as_CFTypeRef() as usize;
         state
             .native_font_ids
-            .insert(first_ptr, first_ct.clone(), expected_id);
-        assert_eq!(state.native_font_ids.get(first_ptr), Some(expected_id));
+            .insert(first_ptr, first_ct.clone(), expected_id, false);
+        assert_eq!(
+            state.native_font_ids.get(first_ptr),
+            Some((expected_id, false))
+        );
 
         // Fill past MAX_ENTRIES to trigger eviction.
         let total = crate::platform::apple::fast::text_system::NativeFontIds::MAX_ENTRIES + 8;
         for i in 0..total {
             let sized = base_ct.clone_with_font_size(13.0 + i as f64 * 0.01);
             let ptr = sized.as_CFTypeRef() as usize;
-            state.native_font_ids.insert(ptr, sized, expected_id);
+            state.native_font_ids.insert(ptr, sized, expected_id, false);
         }
         assert_eq!(state.native_font_ids.get(first_ptr), None);
 
@@ -1381,8 +1457,11 @@ mod tests {
         assert_eq!(re_resolved, expected_id);
         state
             .native_font_ids
-            .insert(first_ptr, first_ct, re_resolved);
-        assert_eq!(state.native_font_ids.get(first_ptr), Some(expected_id));
+            .insert(first_ptr, first_ct, re_resolved, false);
+        assert_eq!(
+            state.native_font_ids.get(first_ptr),
+            Some((expected_id, false))
+        );
         Ok(())
     }
 
@@ -1396,8 +1475,20 @@ mod tests {
             .ok_or_else(|| anyhow!("missing system UI font"))?;
         let ct_font = state.fonts[id_a.0].native_font();
         let ptr = ct_font.as_CFTypeRef() as usize;
-        state.native_font_ids.insert(ptr, ct_font.clone(), id_a);
-        assert_eq!(state.native_font_ids.get(ptr), Some(id_a));
+        state
+            .native_font_ids
+            .insert(ptr, ct_font.clone(), id_a, false);
+        assert_eq!(state.native_font_ids.get(ptr), Some((id_a, false)));
+        // Prime single-run resolved cache in SizedFonts for id_a.
+        let layout_before = state.layout_line_raw(
+            "abc",
+            px(15.0),
+            &[FontRun {
+                len: 3,
+                font_id: id_a,
+            }],
+        );
+        assert_eq!(layout_before.runs[0].font_id, id_a);
 
         let second_ids = state.load_family(".SystemUIFont", &FontFeatures::default(), None)?;
         let id_b = *second_ids
@@ -1406,6 +1497,310 @@ mod tests {
         assert_ne!(id_a, id_b);
         assert_eq!(state.native_font_ids.get(ptr), None);
         assert_eq!(state.id_for_native_font(&ct_font), id_b);
+        // Single-run fast path must also re-resolve to id_b after reload.
+        let layout_after = state.layout_line_raw(
+            "abc",
+            px(15.0),
+            &[FontRun {
+                len: 3,
+                font_id: id_a,
+            }],
+        );
+        assert_eq!(layout_after.runs[0].font_id, id_b);
+        Ok(())
+    }
+
+    fn layout_line_raw_reference(
+        state: &mut AppleTextSystemState,
+        text: &str,
+        font_size: Pixels,
+        font_runs: &[FontRun],
+    ) -> LineLayout {
+        let mut string = CFMutableAttributedString::new();
+        let mut max_ascent = 0.0f32;
+        let mut max_descent = 0.0f32;
+        let text_is_ascii = text.is_ascii();
+        let contains_joining_rtl = font_runs.len() > 1
+            && !text_is_ascii
+            && text.chars().any(|c| {
+                matches!(
+                    c,
+                    '\u{0600}'..='\u{08FF}'
+                        | '\u{FB50}'..='\u{FDFF}'
+                        | '\u{FE70}'..='\u{FEFC}'
+                )
+            });
+        let mut rem_text = text;
+        let mut break_ligature = false;
+        let mut prev_font_id: Option<FontId> = None;
+        let mut prev_nudged = false;
+        for run in font_runs {
+            let text_run;
+            (text_run, rem_text) = rem_text.split_at(run.len);
+            let utf16_start = string.char_len();
+            string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
+            let utf16_end = string.char_len();
+            let length = utf16_end - utf16_start;
+            let cf_range = CFRange::init(utf16_start, length);
+            let font = &state.fonts[run.font_id.0];
+            let font_metrics = font.metrics();
+            let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
+            max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
+            max_descent = max_descent.max(-font_metrics.descent * font_scale);
+            let preserve_rtl_joining = contains_joining_rtl && prev_font_id == Some(run.font_id);
+            let use_nudged = if preserve_rtl_joining {
+                prev_nudged
+            } else {
+                break_ligature
+            };
+            let run_size = if use_nudged {
+                px(f32::from(font_size).next_up())
+            } else {
+                font_size
+            };
+            let sized = font
+                .native_font()
+                .clone_with_font_size(f32::from(run_size).into());
+            unsafe {
+                string.set_attribute(cf_range, kCTFontAttributeName, &sized);
+            }
+            if length > 0 {
+                prev_nudged = use_nudged;
+                if !preserve_rtl_joining {
+                    break_ligature = !use_nudged;
+                }
+                prev_font_id = Some(run.font_id);
+            }
+        }
+        let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
+        let glyph_runs = line.glyph_runs();
+        let mut runs: Vec<ShapedRun> = Vec::with_capacity(glyph_runs.len() as usize);
+        let mut utf8_ix = 0usize;
+        let mut utf16_ix = 0usize;
+        for run in glyph_runs.into_iter() {
+            let Some(attributes) = run.attributes() else {
+                continue;
+            };
+            let Some(font_attr) = (unsafe { attributes.find(kCTFontAttributeName) }) else {
+                continue;
+            };
+            let Some(font) = font_attr.downcast::<CTFont>() else {
+                continue;
+            };
+            let font_id = state.id_for_native_font(&font);
+            let is_emoji = state.is_emoji(font_id);
+            let glyphs = match runs.last_mut() {
+                Some(r) if r.font_id == font_id => &mut r.glyphs,
+                _ => {
+                    runs.push(ShapedRun {
+                        font_id,
+                        glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
+                        bidi_level: 0,
+                    });
+                    let Some(last) = runs.last_mut() else {
+                        continue;
+                    };
+                    &mut last.glyphs
+                }
+            };
+            for ((&glyph_id, position), &glyph_utf16_ix) in run
+                .glyphs()
+                .iter()
+                .zip(run.positions().iter())
+                .zip(run.string_indices().iter())
+            {
+                let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap_or(0);
+                let index = if text_is_ascii {
+                    glyph_utf16_ix.min(text.len())
+                } else {
+                    if utf16_ix > glyph_utf16_ix {
+                        utf8_ix = 0;
+                        utf16_ix = 0;
+                    }
+                    let mut found = false;
+                    for (ix, c) in text[utf8_ix..].char_indices() {
+                        if utf16_ix >= glyph_utf16_ix {
+                            utf8_ix += ix;
+                            found = true;
+                            break;
+                        }
+                        utf16_ix += c.len_utf16();
+                    }
+                    if !found {
+                        utf8_ix = text.len();
+                    }
+                    utf8_ix
+                };
+                glyphs.push(ShapedGlyph {
+                    id: GlyphId(glyph_id as u32),
+                    position: point(position.x as f32, position.y as f32).map(px),
+                    index,
+                    is_emoji,
+                });
+            }
+        }
+        let bounds = line.get_typographic_bounds();
+        LineLayout {
+            runs,
+            font_size,
+            width: bounds.width.into(),
+            ascent: max_ascent.into(),
+            descent: max_descent.into(),
+            len: text.len(),
+            base_direction: BaseDirection::Ltr,
+        }
+    }
+
+    fn assert_layout_bit_exact(label: &str, actual: &LineLayout, expected: &LineLayout) {
+        assert_eq!(actual.len, expected.len, "{label}: len mismatch");
+        assert_eq!(
+            actual.base_direction, expected.base_direction,
+            "{label}: base_direction mismatch"
+        );
+        assert_eq!(
+            f32::from(actual.width).to_bits(),
+            f32::from(expected.width).to_bits(),
+            "{label}: width mismatch ({:?} vs {:?})",
+            actual.width,
+            expected.width
+        );
+        assert_eq!(
+            f32::from(actual.ascent).to_bits(),
+            f32::from(expected.ascent).to_bits(),
+            "{label}: ascent mismatch"
+        );
+        assert_eq!(
+            f32::from(actual.descent).to_bits(),
+            f32::from(expected.descent).to_bits(),
+            "{label}: descent mismatch"
+        );
+        assert_eq!(
+            layout_signature(actual),
+            layout_signature(expected),
+            "{label}: runs/glyphs mismatch"
+        );
+    }
+
+    #[test]
+    fn apple_coretext_fast_path_matches_reference_bit_for_bit() -> Result<()> {
+        let ts = AppleTextSystem::new();
+        let regular_id = ts.font_id(&test_font(
+            ".SystemUIFont",
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+        ))?;
+        let bold_id = ts.font_id(&test_font(
+            ".SystemUIFont",
+            FontWeight::BOLD,
+            FontStyle::Normal,
+        ))?;
+
+        let long_ascii = "The quick brown fox jumps over the lazy dog 0123456789! ".repeat(5);
+        let long_zh = "这是一段用于测试超过一百二十八个字形的长中文段落内容。".repeat(8);
+        let long_emoji = "Hi 😀 👨‍👩‍👧‍👦 👍🏽 🏳️‍🌈 世界 ".repeat(20);
+
+        let single_run_cases: &[(&str, &str)] = &[
+            ("empty", ""),
+            ("ascii", "Hello CoreText 12345!"),
+            ("zh", "这是一段纯中文测试文本，包含全角标点！"),
+            ("mixed_cjk", "Hello 世界 12345 测试 mixed"),
+            ("emoji_zwj", "Hi 😀 ok 👨‍👩‍👧‍👦 👍🏽 🏳️‍🌈"),
+            ("bom_lead", "\u{FEFF}hello"),
+            ("bom_mid", "a\u{FEFF}b"),
+            ("bom_trail", "hello\u{FEFF}"),
+            ("bom_only", "\u{FEFF}"),
+            ("ctrl", "a\x00b\x01c\td\u{200B}e"),
+            ("ligatures", "fi fl ffi office -> == != =>"),
+            ("arabic", "مرحبا بالعالم 123"),
+            ("hebrew_mix", "Hello שלום 123 world"),
+            ("long_ascii", &long_ascii),
+            ("long_zh", &long_zh),
+            ("long_emoji", &long_emoji),
+        ];
+
+        let mut state = ts.0.write();
+        for font_size in [px(14.0), px(15.0), px(24.0)] {
+            for &(label, text) in single_run_cases {
+                let runs = [FontRun {
+                    len: text.len(),
+                    font_id: regular_id,
+                }];
+                let expected = layout_line_raw_reference(&mut state, text, font_size, &runs);
+                // Run twice to exercise both cold and warm single-run resolved cache.
+                let actual_cold = state.layout_line_raw(text, font_size, &runs);
+                let actual_warm = state.layout_line_raw(text, font_size, &runs);
+                assert_layout_bit_exact(label, &actual_cold, &expected);
+                assert_layout_bit_exact(label, &actual_warm, &expected);
+            }
+
+            // Multi-run same font (ligature break)
+            let lig = "fi fl ffi";
+            let lig_runs = [
+                FontRun {
+                    len: 1,
+                    font_id: regular_id,
+                },
+                FontRun {
+                    len: lig.len() - 1,
+                    font_id: regular_id,
+                },
+            ];
+            let expected_lig = layout_line_raw_reference(&mut state, lig, font_size, &lig_runs);
+            let actual_lig = state.layout_line_raw(lig, font_size, &lig_runs);
+            assert_layout_bit_exact("multi_same_lig", &actual_lig, &expected_lig);
+
+            // Multi-run different fonts
+            let rich = "Regular Bold 世界 😀";
+            let rich_runs = [
+                FontRun {
+                    len: 8,
+                    font_id: regular_id,
+                },
+                FontRun {
+                    len: 5,
+                    font_id: bold_id,
+                },
+                FontRun {
+                    len: rich.len() - 13,
+                    font_id: regular_id,
+                },
+            ];
+            let expected_rich = layout_line_raw_reference(&mut state, rich, font_size, &rich_runs);
+            let actual_rich = state.layout_line_raw(rich, font_size, &rich_runs);
+            assert_layout_bit_exact("multi_diff_fonts", &actual_rich, &expected_rich);
+
+            // Multi-run Arabic joining preservation
+            let arabic = "مرحبا";
+            let split = arabic
+                .char_indices()
+                .nth(2)
+                .ok_or_else(|| anyhow!("missing split"))?
+                .0;
+            let ar_runs = [
+                FontRun {
+                    len: split,
+                    font_id: regular_id,
+                },
+                FontRun {
+                    len: arabic.len() - split,
+                    font_id: regular_id,
+                },
+            ];
+            let expected_ar = layout_line_raw_reference(&mut state, arabic, font_size, &ar_runs);
+            let actual_ar = state.layout_line_raw(arabic, font_size, &ar_runs);
+            assert_layout_bit_exact("multi_arabic_join", &actual_ar, &expected_ar);
+
+            // Partial single-run length guard (run.len < text.len()).
+            let partial_text = "hello world";
+            let partial_runs = [FontRun {
+                len: 5,
+                font_id: regular_id,
+            }];
+            let expected_partial =
+                layout_line_raw_reference(&mut state, partial_text, font_size, &partial_runs);
+            let actual_partial = state.layout_line_raw(partial_text, font_size, &partial_runs);
+            assert_layout_bit_exact("partial_single_run", &actual_partial, &expected_partial);
+        }
         Ok(())
     }
 }
