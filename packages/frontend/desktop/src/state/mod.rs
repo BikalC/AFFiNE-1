@@ -149,6 +149,8 @@ pub struct DesktopAppState {
     pub modal: Option<DesktopModal>,
     /// The settings dialog opens on the members of the workspace instead of its first page.
     pub(crate) settings_opens_members: bool,
+    /// Monotonic generation bumped each time the settings dialog opens.
+    pub(crate) settings_open_gen: u64,
     pub collection_editor: Option<CollectionEditor>,
     doc_routes_revision: Option<u64>,
     /// Documents of each workspace that a link opened while the workspace held none of them.
@@ -336,6 +338,7 @@ impl DesktopAppState {
             inspector_width: Self::MIN_INSPECTOR_WIDTH,
             modal: None,
             settings_opens_members: false,
+            settings_open_gen: 0,
             collection_editor: None,
             doc_routes_revision: None,
             missing_targets: BTreeMap::new(),
@@ -656,6 +659,7 @@ impl DesktopAppState {
         self.peek_view.close();
         self.modal = Some(DesktopModal::Settings);
         self.settings_opens_members = false;
+        self.settings_open_gen = self.settings_open_gen.wrapping_add(1);
     }
 
     /// Open the settings dialog on the members of the active workspace.

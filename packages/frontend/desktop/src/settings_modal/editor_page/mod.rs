@@ -407,8 +407,23 @@ impl SettingsModal {
 
         let menu = date_format_menu_state(window, app);
         let auto_title_menu = menu.clone();
-        let mut general_rows =
-            self.font_style_rows(locale, stacked, stops, font_catalog, window, app);
+        let mut general_rows = super::toggle_confirm::render_editor_general_toggles(
+            &self.shell,
+            stacked,
+            palette,
+            mode,
+            stops,
+            window,
+            app,
+        );
+        general_rows.extend(self.font_style_rows(
+            locale,
+            stacked,
+            stops,
+            font_catalog,
+            window,
+            app,
+        ));
         general_rows.extend([
             control_row(
                 Key::SettingsGeneralFontSize.t(locale),

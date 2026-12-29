@@ -314,12 +314,12 @@ pub(crate) fn page_width_picker(
     })
 }
 
-pub(super) fn description_text(text: &'static str, palette: DesktopPalette) -> Div {
+pub(super) fn description_text(text: impl Into<SharedString>, palette: DesktopPalette) -> Div {
     div()
         .text_size(px(12.0))
         .line_height(px(20.0))
         .text_color(palette.text_secondary)
-        .child(text)
+        .child(text.into())
 }
 
 /// Web `SettingWrapper`: a titled group of `SettingRow`s, `24px` apart. The page drops the
@@ -368,8 +368,8 @@ fn section_with_gap(
 /// Web `SettingRow`: the name and the description on the left, the control on the right,
 /// both centered on one line.
 pub(super) fn control_row(
-    label: &'static str,
-    description: &'static str,
+    label: impl Into<SharedString>,
+    description: impl Into<SharedString>,
     control: impl IntoElement,
     stacked: bool,
     palette: DesktopPalette,
@@ -386,7 +386,7 @@ pub(super) fn control_row(
             .flex_col()
             .min_w_0()
             .gap(px(4.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label.into()))
             .child(description_text(description, palette)),
     )
     .child(control)

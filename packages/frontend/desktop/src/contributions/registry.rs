@@ -13,9 +13,9 @@ use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
-    BoundPaneActions, CornerState, CornerWidget, DocScope, EditorAction, LivePanes, ShellConfigure,
-    ShellLocale, ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
-    StarterBarAction, TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal,
+    BoundPaneActions, CornerState, CornerWidget, DocScope, EditorAction, LivePanes, SettingsToggle,
+    ShellConfigure, ShellLocale, ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab,
+    SidebarTabPlacement, StarterBarAction, TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal,
     doc_directory::LiveDirectory, editor_actions::AnchoredPanel, render_corner_widget,
 };
 use crate::{
@@ -47,11 +47,13 @@ pub(crate) struct Contributions {
     /// Optional floating bottom-right workbench widget with its cached workspace view.
     pub(super) corner_widget: Option<(CornerWidget, Option<TabView>)>,
     pub(super) theme: ShellTheme,
-    pub(super) locale: ShellLocale,
+    pub(crate) locale: ShellLocale,
     pub(super) server_features: ShellServerFeatures,
     pub(super) server_features_used: Rc<Cell<bool>>,
     pub(crate) actions: Vec<EditorAction>,
     pub(crate) starter_bar_actions: Vec<StarterBarAction>,
+    pub(crate) editor_general_toggles: Vec<(u64, SettingsToggle)>,
+    pub(super) editor_general_toggle_gen: u64,
     pub(super) actions_revision: u64,
     pub(super) live: Rc<RefCell<LivePanes>>,
     pub(super) live_directory: Rc<RefCell<LiveDirectory>>,
@@ -89,6 +91,8 @@ impl Contributions {
             server_features_used: Rc::default(),
             actions: Vec::new(),
             starter_bar_actions: Vec::new(),
+            editor_general_toggles: Vec::new(),
+            editor_general_toggle_gen: 0,
             actions_revision: 0,
             live: Default::default(),
             live_directory: Default::default(),
@@ -155,6 +159,55 @@ impl Contributions {
             .find(|item| item.id == id)
     }
 
+    pub(crate) fn editor_general_toggle(&self, id: &str) -> Option<(u64, &SettingsToggle)> {
+        self.editor_general_toggles
+            .iter()
+            .find(|(_, row)| row.id == id)
+            .map(|(reg_gen, row)| (*reg_gen, row))
+    }
+
+    /// Whether `scope` is currently mounted in any live workbench pane editor.
+    pub(crate) fn is_live_scope(&self, scope: &DocScope) -> bool {
+        let live = self.live.borrow();
+        (0..live.panes.len()).any(|idx| {
+            let pane_id = live.panes.id_at(idx);
+            live.panes
+                .get(&pane_id)
+                .is_some_and(|pane| pane.scope == *scope)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_view_counts(&self) -> (usize, usize, bool) {
+        let tabs = self.tabs.iter().map(|(_, views)| views.len()).sum();
+        let navs = self.nav_items.iter().map(|(_, views)| views.len()).sum();
+        let corner = self
+            .corner_widget
+            .as_ref()
+            .is_some_and(|(_, cached)| cached.is_some());
+        (tabs, navs, corner)
+    }
+
+    /// Drop unmounted cached document views for the contributed sidebar tabs named in `tab_ids`.
+    pub(crate) fn evict_unmounted_tab_views(&mut self, tab_ids: &[&str]) {
+        if tab_ids.is_empty() {
+            return;
+        }
+        let live = self.live.borrow();
+        for (tab, views) in &mut self.tabs {
+            if tab_ids.contains(&tab.id) {
+                views.retain(|view| {
+                    (0..live.panes.len()).any(|idx| {
+                        let pane_id = live.panes.id_at(idx);
+                        live.panes
+                            .get(&pane_id)
+                            .is_some_and(|pane| pane.scope == view.scope)
+                    })
+                });
+            }
+        }
+    }
+
     /// The view of the left sidebar navigation entry `id` for `pane_id` in workspace `scope`, or
     /// `None` when `id` is not registered or not visible for `scope`.
     pub(crate) fn nav_view(
@@ -199,6 +252,7 @@ impl Contributions {
     ) -> Option<(&'static str, AnyView)> {
         let (widget, cached) = self.corner_widget.as_mut()?;
         if !widget.shows(state, cx) {
+            *cached = None;
             return None;
         }
         let reuse = cached
@@ -229,6 +283,7 @@ impl Contributions {
         };
         let (tab, views) = self.tabs.iter_mut().find(|(tab, _)| tab.id == id)?;
         if !shows(tab, &scope, cx) {
+            views.retain(|kept| kept.scope != scope);
             return None;
         }
         let kept = views
@@ -412,6 +467,9 @@ impl DesktopShellView {
             .set_shell_inputs(self.state.theme, locale, cx);
         self.contributions.sync_epoch = self.contributions.sync_epoch.wrapping_add(1);
         self.sync_live_directory();
+        if !self.contributions.is_empty() {
+            self.sync_live_panes(cx);
+        }
         if self.state.split.has_contributed_routes() {
             let active = self.doc_scope("");
             let visible_nav_ids: BTreeSet<&'static str> = self
@@ -427,6 +485,15 @@ impl DesktopShellView {
                 self.state.split.sync_app_tab();
             }
         }
+        if let Some(DocInspectorTab::Contributed(id)) = self.state.inspector_tab
+            && let Some(tab) = self.contributions.tab(id)
+            && let Some(doc_id) = self.state.split.active().active_route().doc_id()
+        {
+            let scope = self.doc_scope(doc_id);
+            if self.contributions.is_live_scope(&scope) && !shows(tab, &scope, cx) {
+                self.state.inspector_tab = Some(DocInspectorTab::Info);
+            }
+        }
         if self
             .contributions
             .tabs
@@ -435,14 +502,21 @@ impl DesktopShellView {
         {
             let mut tabs = std::mem::take(&mut self.contributions.tabs);
             let (active_account, active_workspace_id) = self.active_workspace_scope_parts();
-            for (_, views) in &mut tabs {
+            for (tab, views) in &mut tabs {
                 views.retain(|view| {
-                    self.keeps_tab_view(
+                    if !self.keeps_tab_view(
                         &view.scope,
                         view.epoch,
                         active_account,
                         active_workspace_id,
-                    )
+                    ) {
+                        return false;
+                    }
+                    if self.contributions.is_live_scope(&view.scope) {
+                        shows(tab, &view.scope, cx)
+                    } else {
+                        true
+                    }
                 });
             }
             self.contributions.tabs = tabs;
@@ -456,7 +530,7 @@ impl DesktopShellView {
             let mounted = self.state.split.mounted_pane_ids();
             let mut nav_items = std::mem::take(&mut self.contributions.nav_items);
             let (active_account, active_workspace_id) = self.active_workspace_scope_parts();
-            for (_, views) in &mut nav_items {
+            for (item, views) in &mut nav_items {
                 views.retain(|view| {
                     mounted.contains(&view.pane_id)
                         && self.keeps_nav_view(
@@ -465,6 +539,7 @@ impl DesktopShellView {
                             active_account,
                             active_workspace_id,
                         )
+                        && nav_item_shows(item, &view.scope, cx)
                 });
             }
             self.contributions.nav_items = nav_items;
@@ -487,7 +562,6 @@ impl DesktopShellView {
             live.active = None;
             return;
         }
-        self.sync_live_panes(cx);
         self.close_stale_panel(cx);
         if !self.contributions.actions.is_empty() {
             let pane_count = self.contributions.live.borrow().panes.len();

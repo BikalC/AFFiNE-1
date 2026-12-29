@@ -274,7 +274,11 @@ pub(crate) fn render_corner_widget(
             shell
                 .contributions
                 .tab(id)
-                .filter(|tab| tab.visible.as_ref().is_none_or(|f| f(&doc_scope, cx)))
+                .filter(|tab| {
+                    tab.visible.as_ref().is_none_or(|f| {
+                        shell.contributions.is_live_scope(&doc_scope) && f(&doc_scope, cx)
+                    })
+                })
                 .map(|tab| tab.id)
         }
         _ => None,
@@ -286,11 +290,18 @@ pub(crate) fn render_corner_widget(
         .active_route()
         .contributed_id()
         .map(str::to_owned);
-    let trailing_pane = shell.state.split.panes.get(trailing_pane_idx);
-    let trailing_nav_item = trailing_pane
+    let trailing_nav_item = shell
+        .state
+        .split
+        .panes
+        .get(trailing_pane_idx)
         .and_then(|pane| pane.active_route().contributed_id())
         .map(str::to_owned);
-    let trailing_trashed = trailing_pane
+    let trailing_trashed = shell
+        .state
+        .split
+        .panes
+        .get(trailing_pane_idx)
         .and_then(|pane| pane.active_route().doc_id())
         .is_some_and(|doc_id| {
             shell

@@ -39,6 +39,7 @@ mod shortcuts_page;
 mod storage_page;
 mod template_picker;
 mod text_input;
+mod toggle_confirm;
 mod workspace_labels;
 mod workspace_pages;
 mod workspace_profile;
@@ -54,6 +55,8 @@ mod settings_cloud_ui_tests;
 mod settings_controls_tests;
 #[cfg(test)]
 mod settings_dismiss_tests;
+#[cfg(test)]
+mod toggle_slot_tests;
 
 pub(crate) use about_page::open_changelog;
 
@@ -275,11 +278,13 @@ impl RenderOnce for SettingsModal {
         let backup_prompt = backup_page::BackupDeletePrompt::keyed(window, app);
         let revoke_prompt = account_security::RevokeSessionPrompt::keyed(window, app);
         let account_prompt = account_delete::DeleteAccountPrompt::keyed(window, app);
+        let toggle_prompt = toggle_confirm::SettingsToggleConfirmPrompt::keyed(window, app);
         #[cfg(not(target_arch = "wasm32"))]
         let tab_backup_prompt = backup_prompt.clone();
         let tab_account_prompt = account_prompt.clone();
         let tab_delete_prompt = delete_prompt.clone();
         let tab_revoke_prompt = revoke_prompt.clone();
+        let tab_toggle_prompt = toggle_prompt.clone();
         let delete_overlay = confirm_card::render_delete_confirm_overlay(
             &delete_prompt,
             &selection,
@@ -326,6 +331,15 @@ impl RenderOnce for SettingsModal {
             .then(|| self.blob_confirm_overlay(window, app))
             .flatten();
         let storage_open = storage_overlay.is_some();
+        let toggle_overlay = toggle_confirm::render_toggle_confirm_overlay(
+            &toggle_prompt,
+            page == Page::Editor,
+            &self.shell,
+            palette,
+            mode,
+            window,
+            app,
+        );
         // The root holds the focus, the keys, the font, and the text color of the dialog and of
         // the confirmations over it, which sit beside the dialog and cover the whole window.
         let root = div()
@@ -350,6 +364,7 @@ impl RenderOnce for SettingsModal {
                     && !tab_backup_open
                     && !storage_open
                     && tab_revoke_prompt.read(app).target.is_none()
+                    && tab_toggle_prompt.read(app).target.is_none()
                     && !account_delete::DeleteAccountPrompt::is_open(&tab_account_prompt, app)
                     && stops.step(m.shift, window, app)
                 {
@@ -441,7 +456,8 @@ impl RenderOnce for SettingsModal {
             .children(backup_overlay)
             .children(storage_overlay)
             .children(revoke_overlay)
-            .children(account_overlay);
+            .children(account_overlay)
+            .children(toggle_overlay);
         ui_kit::dismiss_layer("desktop.settings.layer", root, move |window, app| {
             let _ = esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
         })

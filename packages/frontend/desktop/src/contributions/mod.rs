@@ -16,7 +16,9 @@ mod navigation;
 mod preferences_store;
 mod registry;
 mod server_features;
+mod settings_slots;
 pub use server_features::ShellServerFeatures;
+pub use settings_slots::{SettingsScope, SettingsToggle, SettingsToggleConfirm, ToggleState};
 #[cfg(test)]
 mod tab_cache_tests;
 mod text_catalogs;

@@ -197,6 +197,31 @@ pub(super) fn toggle_switch_snap(
     app: &mut App,
     on_toggle: Rc<dyn Fn(bool, &mut App)>,
 ) -> impl IntoElement + use<> {
+    toggle_switch_snap_with_opener(
+        id,
+        snap,
+        checked,
+        disabled,
+        mode,
+        stops,
+        window,
+        app,
+        Rc::new(move |next, _, _, app| on_toggle(next, app)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn toggle_switch_snap_with_opener(
+    id: &'static str,
+    snap: ui::SnapshotId,
+    checked: bool,
+    disabled: bool,
+    mode: ThemeMode,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    on_toggle: Rc<dyn Fn(bool, ui::FocusHandle, &mut Window, &mut App)>,
+) -> impl IntoElement + use<> {
     let palette = crate::palette_for(mode);
     let tokens = crate::theme_tokens_for(mode);
     let off = crate::theme_color(
@@ -266,6 +291,7 @@ pub(super) fn toggle_switch_snap(
     }
     if let Some(stop) = stop {
         let click_focus = stop.handle.clone();
+        let click_opener = stop.handle.clone();
         let key_stop = stop.clone();
         let click_toggle = on_toggle.clone();
         track = track
@@ -274,15 +300,15 @@ pub(super) fn toggle_switch_snap(
             .on_mouse_down(MouseButton::Left, move |_, window, app| {
                 window.focus(&click_focus, app);
             })
-            .on_click(move |_, _, app| {
-                click_toggle(!checked, app);
+            .on_click(move |_, window, app| {
+                click_toggle(!checked, click_opener.clone(), window, app);
             })
             .on_key_down(move |event, window, app| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space")
                     && !event.keystroke.modifiers.modified()
                 {
                     key_stop.reveal(window);
-                    on_toggle(!checked, app);
+                    on_toggle(!checked, key_stop.handle.clone(), window, app);
                     window.prevent_default();
                     app.stop_propagation();
                 }

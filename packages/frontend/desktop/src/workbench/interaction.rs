@@ -61,6 +61,10 @@ impl DesktopShellView {
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.open_settings();
+        if !self.contributions.editor_general_toggles.is_empty() {
+            self.server_features_used().set(true);
+            self.request_server_features(cx);
+        }
         self.update_shell_focus(Some(self.settings_focus.clone()), window, cx);
         cx.notify();
     }

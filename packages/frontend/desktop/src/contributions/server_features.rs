@@ -24,8 +24,7 @@ impl ShellServerFeatures {
 }
 
 impl super::WindowContributions<'_> {
-    /// The read-only server features of this shell.
-    pub fn server_features(&self) -> ShellServerFeatures {
+    pub(super) fn ensure_server_features_requested(&self) {
         let slots = &self.shell.contributions;
         if !slots.server_features_used.replace(true) {
             let shell = slots.shell.clone();
@@ -37,7 +36,12 @@ impl super::WindowContributions<'_> {
                 })
                 .detach();
         }
-        slots.server_features.clone()
+    }
+
+    /// The read-only server features of this shell.
+    pub fn server_features(&self) -> ShellServerFeatures {
+        self.ensure_server_features_requested();
+        self.shell.contributions.server_features.clone()
     }
 }
 
