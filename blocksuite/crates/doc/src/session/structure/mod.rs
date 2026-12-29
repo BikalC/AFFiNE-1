@@ -28,7 +28,7 @@ impl PageDocSession {
     fn child_slot(graph: &ChildGraph, parent: &str, child: &str) -> DocResult<u64> {
         graph
             .get(parent)
-            .and_then(|v| v.iter().position(|id| id == child))
+            .and_then(|v| v.iter().position(|id| id.as_ref() == child))
             .map(|i| i as u64)
             .ok_or_else(|| DocError::InvalidState(format!("{child} is not a child of {parent}")))
     }
@@ -49,7 +49,7 @@ impl PageDocSession {
             return Ok(commit);
         }
         let (index, parent_had_dups, removed) = self.with_child_graph(true, |g| {
-            let index = Self::child_slot(g.graph(), parent_id, block_id)?;
+            let index = g.child_slot(parent_id, block_id)?;
             let removed = g.removed_subtree(parent_id, index as usize, block_id);
             Ok((index, g.had_dups(parent_id), removed))
         })?;
@@ -260,7 +260,7 @@ impl PageDocSession {
                         Some(SessionReadValue::Any(Any::True))
                     )
                 {
-                    note = Some(id.as_str());
+                    note = Some(id.as_ref());
                     break;
                 }
             }
@@ -278,8 +278,8 @@ impl PageDocSession {
                 .filter_map(|(parent, children)| {
                     children
                         .iter()
-                        .position(|id| id == block_id)
-                        .map(|i| (parent.as_str(), i + 1))
+                        .position(|id| id.as_ref() == block_id)
+                        .map(|i| (parent.as_ref(), i + 1))
                 })
                 .min_by_key(|(parent, _)| *parent)
                 .ok_or_else(|| DocError::InvalidState("split block has no parent".into()))?;
@@ -391,7 +391,9 @@ impl PageDocSession {
             && graph[source_parent_id].len() == 1
             && graph[source_id].is_empty();
         let frame_children = (parent_flavour == "affine:edgeless-text"
-            && graph[source_parent_id].iter().any(|id| id == target_id))
+            && graph[source_parent_id]
+                .iter()
+                .any(|id| id.as_ref() == target_id))
         .then_some(graph[source_parent_id].as_slice());
         let commit =
             self.join_paragraphs_with_capture(target_id, frame_children, now_ms, |page, time| {

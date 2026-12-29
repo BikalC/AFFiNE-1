@@ -1,6 +1,6 @@
 //! Atomic deletion of blocks and surface elements with Frame, Group, and Connector cascades.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use y_octo::{Any, SessionValue};
 
@@ -75,7 +75,7 @@ struct LiveConnector<'a> {
 }
 
 fn sim_reach_without<'a>(
-    graph: &'a HashMap<String, Vec<String>>,
+    graph: &'a super::ChildGraph,
     parent: &str,
     slot: usize,
     mut pending: Vec<&'a str>,
@@ -87,7 +87,7 @@ fn sim_reach_without<'a>(
         {
             for (i, c) in children.iter().enumerate() {
                 if id != parent || i != slot {
-                    pending.push(c.as_str());
+                    pending.push(c.as_ref());
                 }
             }
         }
@@ -96,7 +96,7 @@ fn sim_reach_without<'a>(
 }
 
 fn sim_removed_subtree(
-    graph: &HashMap<String, Vec<String>>,
+    graph: &super::ChildGraph,
     parent: &str,
     slot: usize,
     root: &str,
@@ -105,11 +105,11 @@ fn sim_removed_subtree(
     let mut external = Vec::new();
     for (id, children) in graph
         .iter()
-        .filter(|(id, _)| !candidates.contains(id.as_str()))
+        .filter(|(id, _)| !candidates.contains(id.as_ref()))
     {
         for (i, c) in children.iter().enumerate() {
-            if (id.as_str() != parent || i != slot) && candidates.contains(c.as_str()) {
-                external.push(c.as_str());
+            if (id.as_ref() != parent || i != slot) && candidates.contains(c.as_ref()) {
+                external.push(c.as_ref());
             }
         }
     }
@@ -342,9 +342,9 @@ impl PageDocSession {
                 for (parent, children) in &sim_graph {
                     for child in children {
                         parents_of
-                            .entry(child.as_str())
+                            .entry(child.as_ref())
                             .or_default()
-                            .push(parent.as_str());
+                            .push(parent.as_ref());
                     }
                 }
                 for parents in parents_of.values_mut() {
@@ -391,7 +391,7 @@ impl PageDocSession {
             for (bid, parent_id) in &block_parent_removals {
                 let Some(slot) = sim_graph
                     .get(parent_id.as_str())
-                    .and_then(|children| children.iter().position(|c| c == bid))
+                    .and_then(|children| children.iter().position(|c| c.as_ref() == bid.as_str()))
                 else {
                     continue;
                 };
@@ -857,9 +857,9 @@ mod tests {
         for (parent, children) in &graph {
             for child in children {
                 parents_of
-                    .entry(child.as_str())
+                    .entry(child.as_ref())
                     .or_default()
-                    .push(parent.as_str());
+                    .push(parent.as_ref());
             }
         }
         let mut block_parent_removals: Vec<(String, String)> = Vec::new();

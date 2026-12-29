@@ -9,7 +9,7 @@ use y_octo::{
 
 mod delete;
 
-pub(super) use super::{PageCommit, PageDocSession};
+pub(super) use super::{ChildGraph, PageCommit, PageDocSession};
 use crate::{DocError, DocResult};
 
 impl PageDocSession {
@@ -68,15 +68,15 @@ impl PageDocSession {
         })
     }
 
-    pub(super) fn join_paragraphs_with_capture(
+    pub(super) fn join_paragraphs_with_capture<S: AsRef<str>>(
         &mut self,
         owner: &str,
-        frame_children: Option<&[String]>,
+        frame_children: Option<&[S]>,
         now_ms: u64,
         apply: impl FnOnce(&mut Self, u64) -> DocResult + Clone,
     ) -> DocResult<PageCommit> {
-        let capture = frame_children
-            .and_then(|ids| self.deletion_capture_for(ids.iter().map(String::as_str)));
+        let capture =
+            frame_children.and_then(|ids| self.deletion_capture_for(ids.iter().map(AsRef::as_ref)));
         let time = capture.unwrap_or(now_ms);
         let commit =
             self.compound_edit(time, capture.is_none(), frame_children.is_none(), |page| {

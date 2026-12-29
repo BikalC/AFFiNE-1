@@ -36,7 +36,7 @@ const MAX_SELECTION_WITH_EMPTY_SIBLING: usize = 4;
 
 impl PageDocSession {
     fn is_mounted_on_page<'a>(&self, graph: &'a TxChildGraph, mut id: &'a str) -> bool {
-        for _ in 0..graph.graph().len() {
+        for _ in 0..graph.block_count() {
             if !graph.is_referenced(id) {
                 return self.block_flavour(id).ok().as_deref() == Some("affine:page");
             }
@@ -71,10 +71,16 @@ impl PageDocSession {
         let Some(end_remove) = first_remove.checked_add(removed.len()) else {
             return Ok(None);
         };
-        if parent_siblings.get(first_remove..end_remove) != Some(removed) {
+        if !parent_siblings
+            .get(first_remove..end_remove)
+            .is_some_and(|s| s.iter().zip(removed).all(|(a, b)| a.as_ref() == b.as_str()))
+        {
             return Ok(None);
         }
-        if removed.iter().any(|id| graph.children(id) != Some(&[])) {
+        if removed
+            .iter()
+            .any(|id| graph.children(id).is_none_or(|c| !c.is_empty()))
+        {
             return Ok(None);
         }
 
@@ -296,13 +302,16 @@ impl PageDocSession {
         let Some(siblings) = graph.children(parent_id) else {
             return Ok(None);
         };
-        let Some(anchor_slot) = siblings.iter().position(|id| id == anchor_id) else {
+        let Some(anchor_slot) = siblings
+            .iter()
+            .position(|id| id.as_ref() == anchor_id.as_str())
+        else {
             return Ok(None);
         };
         let before = siblings[..anchor_slot]
             .iter()
             .rev()
-            .take_while(|id| ids.contains(id.as_str()))
+            .take_while(|id| ids.contains(id.as_ref()))
             .count();
         let first_slot = anchor_slot - before;
         let slots = first_slot..first_slot + selection.len();
@@ -312,12 +321,12 @@ impl PageDocSession {
         // The graph lists each child once, so equal counts make the slots consecutive.
         if ids.len() != selection.len()
             || selection.iter().any(|(parent, _)| parent != parent_id)
-            || !removed.iter().all(|id| ids.contains(id.as_str()))
+            || !removed.iter().all(|id| ids.contains(id.as_ref()))
         {
             return Ok(None);
         }
         for id in removed {
-            if graph.children(id) != Some(&[])
+            if graph.children(id).is_none_or(|c| !c.is_empty())
                 || !matches!(
                     self.session.get_map_value(&self.blocks_target, id)?,
                     Some(SessionReadValue::Map(_))
@@ -342,7 +351,7 @@ impl PageDocSession {
         };
         let parent_children = TypeTarget::Identity(array);
         // The clean graph already checks for duplicate IDs and irregular children.
-        if removed.len() > MAX_SELECTION_WITH_EMPTY_SIBLING && siblings.iter().any(String::is_empty)
+        if removed.len() > MAX_SELECTION_WITH_EMPTY_SIBLING && siblings.iter().any(|s| s.is_empty())
         {
             return Ok(None);
         }
@@ -377,17 +386,19 @@ impl PageDocSession {
             return Ok(None);
         }
         let anchor = if first_slot > 0 {
-            siblings.get(first_slot - 1).map(|id| (id.clone(), false))
+            siblings
+                .get(first_slot - 1)
+                .map(|id| (id.as_ref().to_owned(), false))
         } else {
             siblings
                 .get(first_slot + removed.len())
-                .map(|id| (id.clone(), true))
+                .map(|id| (id.as_ref().to_owned(), true))
         };
         Ok(Some(SelectedLeaves {
             parent_id: parent_id.clone(),
             parent_children,
             first_slot,
-            removed: removed.to_vec(),
+            removed: removed.iter().map(|id| id.as_ref().to_owned()).collect(),
             anchor,
         }))
     }
@@ -552,7 +563,7 @@ impl PageDocSession {
         let ids: BTreeSet<_> = candidates.difference(&protected).cloned().collect();
         if ids
             .iter()
-            .any(|id| id.as_str() == start || !graph.contains_key(id))
+            .any(|id| id.as_str() == start || !graph.contains_key(id.as_str()))
             || !graph.contains_key(start)
         {
             return Err(DocError::InvalidState("invalid joined block range".into()));
@@ -600,16 +611,16 @@ impl PageDocSession {
             page.session.text_apply_delta(&target, &delta)?;
             let mut removals: Vec<(&str, Vec<u64>)> = graph
                 .iter()
-                .filter(|(id, _)| !ids.contains(id.as_str()))
+                .filter(|(id, _)| !ids.contains(id.as_ref()))
                 .filter_map(|(id, children)| {
                     let to_remove: Vec<u64> = children
                         .iter()
                         .enumerate()
                         .rev()
-                        .filter(|(_, cid)| ids.contains(cid.as_str()))
+                        .filter(|(_, cid)| ids.contains(cid.as_ref()))
                         .map(|(index, _)| index as u64)
                         .collect();
-                    (!to_remove.is_empty()).then_some((id.as_str(), to_remove))
+                    (!to_remove.is_empty()).then_some((id.as_ref(), to_remove))
                 })
                 .collect();
             removals.sort_unstable_by_key(|(id, _)| *id);

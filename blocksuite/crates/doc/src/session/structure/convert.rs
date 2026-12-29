@@ -321,7 +321,7 @@ impl PageDocSession {
         // An old reference to a new block ID can give the block another parent. Without proof
         // that no such reference exists, the next read must assemble the full tree.
         let mut single_parents = true;
-        let siblings = if let Some(graph) = graph.as_ref() {
+        let (len, last) = if let Some(graph) = graph.as_ref() {
             let in_graph = |id: &str| graph.is_referenced(id) || graph.children(id).is_some();
             if !graph.is_clean_single_parent()
                 || in_graph(divider_id)
@@ -333,7 +333,10 @@ impl PageDocSession {
             let Some(siblings) = graph.children(parent) else {
                 return Ok(DirectConvert::Fallback);
             };
-            siblings
+            let Some(last) = siblings.last() else {
+                return Ok(DirectConvert::Fallback);
+            };
+            (siblings.len() as u64, last.as_ref())
         } else {
             let (list, had_dups, irregular) = self.scan_children(parent)?;
             if had_dups
@@ -347,17 +350,16 @@ impl PageDocSession {
             }
             single_parents = self.snapshot_cache.borrow().proves_single_parents(id);
             scanned = list;
-            &scanned
+            let Some(last) = scanned.last() else {
+                return Ok(DirectConvert::Fallback);
+            };
+            (scanned.len() as u64, last.as_str())
         };
-        let len = siblings.len() as u64;
         let child_is = |at, expected: &str| -> DocResult<bool> {
             Ok(matches!(
                 self.session.read_array_at(&children, at)?,
                 Some(SessionReadValue::Any(Any::String(value))) if value == expected
             ))
-        };
-        let Some(last) = siblings.last() else {
-            return Ok(DirectConvert::Fallback);
         };
         let added = 1 + u64::from(trailing.is_some());
         if len.checked_add(added).is_none() || (trailing.is_some() && at as u64 != len) {

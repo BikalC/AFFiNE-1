@@ -648,7 +648,13 @@ mod tests {
                 assert_eq!(graph.is_some(), warm_graph);
                 if let Some(graph) = graph.as_ref() {
                     let slots = graph.children("note").unwrap();
-                    assert_eq!(&slots[5001..5050], block_ids);
+                    assert_eq!(
+                        slots[5001..5050]
+                            .iter()
+                            .map(std::sync::Arc::as_ref)
+                            .collect::<Vec<_>>(),
+                        block_ids.iter().map(String::as_str).collect::<Vec<_>>()
+                    );
                     assert_eq!(graph.parent_slot("paste-49")?, ("note", 5049));
                 }
                 Ok(())

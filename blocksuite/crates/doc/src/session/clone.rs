@@ -410,15 +410,15 @@ impl PageDocSession {
 
         let (mut graph, dup_parents) = self.child_graph_with_dups()?;
         let root_had_dups = dup_parents.contains(&target_root_id);
-        graph.insert(target_root_id.clone(), Vec::new());
+        graph.insert(std::sync::Arc::from(target_root_id.as_str()), Vec::new());
         let candidates = descendants(&graph, existing_children);
         let external = graph
             .iter()
-            .filter(|(id, _)| !candidates.contains(*id))
+            .filter(|(id, _)| !candidates.contains(id.as_ref()))
             .flat_map(|(_, children)| {
                 children
                     .iter()
-                    .filter(|id| candidates.contains(*id))
+                    .filter(|id| candidates.contains(id.as_ref()))
                     .cloned()
             });
         let retained = descendants(&graph, external);

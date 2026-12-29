@@ -30,7 +30,7 @@ impl PageDocSession {
     }
 
     fn mounted_page<'a>(&self, graph: &'a TxChildGraph, mut id: &'a str) -> Option<&'a str> {
-        for _ in 0..graph.graph().len() {
+        for _ in 0..graph.block_count() {
             if !graph.is_referenced(id) {
                 return (self.block_flavour(id).ok().as_deref() == Some("affine:page"))
                     .then_some(id);
@@ -49,7 +49,7 @@ impl PageDocSession {
         new_index: u64,
         item_limit: u64,
     ) -> DocResult<Option<DirectReparent>> {
-        let index = Self::child_slot(graph.graph(), old_parent, block_id)?;
+        let index = graph.child_slot(old_parent, block_id)?;
         let new_siblings = graph
             .children(new_parent)
             .ok_or_else(|| DocError::BlockNotFound(new_parent.into()))?;
@@ -65,11 +65,13 @@ impl PageDocSession {
             || !self
                 .mounted_page(graph, old_parent)
                 .is_some_and(|root| same_parent || graph.is_descendant(root, new_parent))
-            || !graph.graph().contains_key(block_id)
+            || !graph.contains_block(block_id)
         {
             return Ok(None);
         }
-        let old_siblings = &graph.graph()[old_parent];
+        let Some(old_siblings) = graph.children(old_parent) else {
+            return Ok(None);
+        };
         let src = index as usize;
         let dst = new_index as usize;
         if !matches!(self.numbered_order(block_id), Ok(None))
@@ -268,7 +270,7 @@ impl PageDocSession {
                 let (parent, slot) = graph.parent_slot(id).ok()?;
                 let siblings = graph.children(parent)?;
                 if slot + 1 != siblings.len() as u64
-                    || !graph.graph().contains_key(id)
+                    || !graph.contains_block(id)
                     || !matches!(
                         self.block_flavour(parent).ok()?.as_str(),
                         "affine:paragraph" | "affine:list"
@@ -306,7 +308,9 @@ impl PageDocSession {
                 .children(parent)
                 .and_then(|c| c.get(slot as usize + 1..))
                 .unwrap_or_default()
-                .to_vec();
+                .iter()
+                .map(|c| c.as_ref().to_owned())
+                .collect::<Vec<String>>();
             let (id_children, id_had_dups) = self.children_in(g, id)?;
             let (grandparent, parent_slot) = g.parent_slot(parent)?;
             Ok((
@@ -361,12 +365,13 @@ impl PageDocSession {
             return Ok(commit);
         }
         let (index, old_had_dups, new_had_dups) = self.with_child_graph(true, |g| {
-            let index = Self::child_slot(g.graph(), old_parent_id, block_id)?;
+            let index = g.child_slot(old_parent_id, block_id)?;
             let siblings = g
                 .children(new_parent_id)
                 .ok_or_else(|| DocError::BlockNotFound(new_parent_id.into()))?;
             if new_index > siblings.len() as u64 - u64::from(old_parent_id == new_parent_id)
-                || (old_parent_id != new_parent_id && siblings.iter().any(|s| s == block_id))
+                || (old_parent_id != new_parent_id
+                    && siblings.iter().any(|s| s.as_ref() == block_id))
                 || g.is_descendant(block_id, new_parent_id)
             {
                 return Err(DocError::InvalidState("invalid block destination".into()));

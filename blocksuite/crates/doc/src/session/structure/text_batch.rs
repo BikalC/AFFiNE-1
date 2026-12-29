@@ -496,11 +496,7 @@ mod tests {
             if warm {
                 assert!(page.has_clean_single_parent_topology()?);
             }
-            let before = page
-                .clean_topology
-                .borrow()
-                .as_ref()
-                .map(|graph| graph.graph().clone());
+            let before = page.clean_topology.borrow().clone();
             assert_eq!(before.is_some(), warm);
             page.last_text_deletion = Some(("plain".into(), 10));
             let revision = page.revision();
@@ -518,13 +514,7 @@ mod tests {
             assert_eq!(page.last_text_deletion, Some(("plain".into(), 10)));
             page.apply_text_deltas(&[("plain", "prop:text", replace_head())], 20, || {})?
                 .unwrap();
-            assert_eq!(
-                page.clean_topology
-                    .borrow()
-                    .as_ref()
-                    .map(|graph| graph.graph()),
-                before.as_ref()
-            );
+            assert_eq!(page.clean_topology.borrow().as_ref(), before.as_ref());
             assert_eq!(page.last_text_deletion, None);
             assert!(!page.has_validation_shadow());
         }

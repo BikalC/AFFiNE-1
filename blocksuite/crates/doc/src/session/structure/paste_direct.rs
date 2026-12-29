@@ -265,7 +265,7 @@ impl PageDocSession {
     }
 
     fn is_on_page<'a>(&self, graph: &'a TxChildGraph, mut id: &'a str) -> bool {
-        for _ in 0..=graph.graph().len() {
+        for _ in 0..=graph.block_count() {
             if !graph.is_referenced(id) {
                 return self.block_flavour(id).ok().as_deref() == Some("affine:page");
             }
@@ -291,7 +291,7 @@ impl PageDocSession {
         if graph.had_dups(paste.parent_id)
             || !graph
                 .children(paste.block_id)
-                .is_some_and(<[String]>::is_empty)
+                .is_some_and(|children| children.is_empty())
             || !self.is_on_page(graph, paste.block_id)
         {
             return Ok(None);

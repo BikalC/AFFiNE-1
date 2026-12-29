@@ -243,10 +243,10 @@ impl PageDocSession {
         };
         // Index ranges `(start, len)` of the deleted rows in the deduplicated children array.
         let mut runs: Vec<(u64, u64)> = Vec::new();
-        let mut rows: Vec<String> = Vec::new();
+        let mut rows: Vec<std::sync::Arc<str>> = Vec::new();
         let mut kept = Vec::with_capacity(children.len());
         for (index, id) in std::mem::take(children).into_iter().enumerate() {
-            if !wanted.contains(id.as_str()) {
+            if !wanted.contains(id.as_ref()) {
                 kept.push(id);
                 continue;
             }
@@ -261,14 +261,14 @@ impl PageDocSession {
         if rows.is_empty() {
             return Ok(None);
         }
-        let candidates = descendants(&graph, rows.iter().cloned());
+        let candidates = descendants(&graph, &rows);
         let external = graph
             .iter()
-            .filter(|(id, _)| !candidates.contains(*id))
+            .filter(|(id, _)| !candidates.contains(id.as_ref()))
             .flat_map(|(_, children)| {
                 children
                     .iter()
-                    .filter(|id| candidates.contains(*id))
+                    .filter(|id| candidates.contains(id.as_ref()))
                     .cloned()
             });
         let retained = descendants(&graph, external);
@@ -303,7 +303,7 @@ impl PageDocSession {
                 Some(SessionReadValue::Any(Any::Object(mut cells_obj))) => {
                     let before = cells_obj.len();
                     for row_id in &rows {
-                        cells_obj.remove(row_id);
+                        cells_obj.remove(row_id.as_ref());
                     }
                     if cells_obj.len() != before {
                         let upgraded: Vec<(String, SessionValue)> = cells_obj

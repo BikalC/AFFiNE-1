@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use y_octo::{
     Any, DocSession, PathSegment, SessionCommit, SessionOriginKind, SessionReadValue,
@@ -153,7 +153,7 @@ impl PageDocSession {
 
     pub(super) fn adjacent_has_numbered(
         &self,
-        siblings: &[String],
+        siblings: &[Arc<str>],
         prev_slot: Option<usize>,
         next_slot: usize,
     ) -> DocResult<bool> {
@@ -276,7 +276,7 @@ impl PageDocSession {
             return Ok(DirectOutcome::Fallback(new_spec));
         };
         let (parent, slot) = match graph.parent_slot(block_id) {
-            Ok((parent, slot)) if graph.children(block_id).is_some_and(<[String]>::is_empty) => {
+            Ok((parent, slot)) if graph.children(block_id).is_some_and(<[Arc<str>]>::is_empty) => {
                 (parent.to_owned(), slot)
             }
             _ => {
@@ -403,7 +403,9 @@ impl PageDocSession {
         let slot = match graph.parent_slot(source_id) {
             Ok((parent, slot))
                 if parent == source_parent_id
-                    && graph.children(source_id).is_some_and(<[String]>::is_empty) =>
+                    && graph
+                        .children(source_id)
+                        .is_some_and(<[Arc<str>]>::is_empty) =>
             {
                 slot
             }

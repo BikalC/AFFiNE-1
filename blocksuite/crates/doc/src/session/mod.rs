@@ -15,6 +15,7 @@ mod table_axes;
 mod table_cell;
 mod table_cell_ops;
 mod topology;
+mod topology_graph;
 mod v1_order;
 mod workspace;
 
@@ -37,7 +38,10 @@ pub use workspace::WorkspaceSession;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::crdt_v1::{TRUSTED_INTEGRATION_MAX_STEPS, new_doc_session};
@@ -126,9 +130,9 @@ pub(super) fn children_target(id: &str) -> TypeTarget {
     TypeTarget::Path(TypePath::root("blocks").key(id).key("sys:children"))
 }
 
-pub(super) fn child_values(ids: &[String]) -> Vec<SessionValue> {
+pub(super) fn child_values<S: AsRef<str>>(ids: &[S]) -> Vec<SessionValue> {
     ids.iter()
-        .map(|id| SessionValue::Any(Any::String(id.clone())))
+        .map(|id| SessionValue::Any(Any::String(id.as_ref().to_owned())))
         .collect()
 }
 
@@ -244,19 +248,19 @@ pub fn split_delta(
     Ok((left, right))
 }
 
-pub(super) type ChildGraph = HashMap<String, Vec<String>>;
+pub(super) type ChildGraph = HashMap<Arc<str>, Vec<Arc<str>>>;
 
-pub(super) fn descendants(
+pub(super) fn descendants<S: AsRef<str>>(
     graph: &ChildGraph,
-    roots: impl IntoIterator<Item = String>,
+    roots: impl IntoIterator<Item = S>,
 ) -> BTreeSet<String> {
-    let mut pending: Vec<_> = roots.into_iter().collect();
+    let mut pending: Vec<String> = roots.into_iter().map(|id| id.as_ref().to_owned()).collect();
     let mut found = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if found.insert(id.clone())
-            && let Some(children) = graph.get(&id)
+            && let Some(children) = graph.get(id.as_str())
         {
-            pending.extend(children.iter().cloned());
+            pending.extend(children.iter().map(|c| c.as_ref().to_owned()));
         }
     }
     found
