@@ -3,6 +3,7 @@
 //! `EditorHandle`.
 
 mod anchored_panel;
+mod edgeless_anchored_panel;
 mod focus;
 mod frame_sync;
 mod handle;

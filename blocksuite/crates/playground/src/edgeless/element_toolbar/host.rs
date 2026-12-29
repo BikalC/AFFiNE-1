@@ -91,6 +91,53 @@ impl PlaygroundView {
         self.edgeless.authoring.link_picker = None;
     }
 
+    /// Let a host anchored panel suppress the floating Edgeless element selection toolbar
+    /// until the panel closes. Returns whether the suppression state changed.
+    pub fn set_host_edgeless_toolbar_suppressed(&mut self, suppressed: bool) -> bool {
+        if self.host_edgeless_toolbar_suppressed == suppressed {
+            return false;
+        }
+        self.host_edgeless_toolbar_suppressed = suppressed;
+        if suppressed {
+            self.dismiss_edgeless_element_popovers();
+            self.edgeless.authoring.toolbar_hitboxes.clear();
+        }
+        true
+    }
+
+    /// Returns `(canvas_rect_in_window, selection_anchor_in_window)` for the active Edgeless
+    /// selection, or `None` when not in Edgeless mode, no element is selected, or the canvas has
+    /// zero visible area.
+    pub fn edgeless_selection_panel_bounds(
+        &self,
+        window: &ui::Window,
+    ) -> Option<(ui::Bounds<ui::Pixels>, ui::Bounds<ui::Pixels>)> {
+        if self.mode != crate::PlaygroundMode::Edgeless {
+            return None;
+        }
+        let (origin, canvas_size) = self.canvas_rect(window);
+        if f32::from(canvas_size.width) <= 0.0 || f32::from(canvas_size.height) <= 0.0 {
+            return None;
+        }
+        let sel_box = self.edgeless.authoring.selection_world_aabb()?;
+        let tl = self
+            .edgeless
+            .camera
+            .world_to_screen(ui::point(ui::px(sel_box.x), ui::px(sel_box.y)), origin);
+        let br = self.edgeless.camera.world_to_screen(
+            ui::point(ui::px(sel_box.right()), ui::px(sel_box.bottom())),
+            origin,
+        );
+        let anchor = ui::Bounds::new(
+            tl,
+            ui::size(
+                (br.x - tl.x).max(ui::px(2.0)),
+                (br.y - tl.y).max(ui::px(2.0)),
+            ),
+        );
+        Some((ui::Bounds::new(origin, canvas_size), anchor))
+    }
+
     pub(in crate::edgeless) fn render_element_toolbar(
         &mut self,
         viewport: Size<Pixels>,
@@ -100,6 +147,7 @@ impl PlaygroundView {
     ) -> Option<(AnyElement, Vec<FlowRect>)> {
         self.sync_element_panel(viewport);
         if self.edgeless_readonly
+            || self.host_edgeless_toolbar_suppressed
             || self.edgeless.drag_pan_anchor.is_some()
             || self.overlays.card_alias_prompt().is_some()
         {
