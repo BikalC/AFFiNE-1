@@ -2840,17 +2840,31 @@ impl App {
     }
 
     #[inline(never)]
-    fn update_entity_erased(
+    fn begin_update_entity_erased(
         &mut self,
         handle: &AnyEntity,
         entity_type: &str,
-        update: &mut dyn FnMut(&mut dyn Any, &mut App),
-    ) {
-        self.update(|cx| {
-            let mut lease = cx.entities.lease_erased(handle, entity_type);
-            update(lease.entity.as_deref_mut().unwrap(), cx);
-            cx.entities.end_lease_erased(handle.entity_id, lease);
-        });
+    ) -> Box<dyn Any> {
+        self.start_update();
+        self.entities.lease_raw(handle, entity_type)
+    }
+
+    #[inline(never)]
+    fn begin_update_entity<T: 'static>(&mut self, handle: &Entity<T>) -> Box<T> {
+        let entity_type = type_name::<T>();
+        match self
+            .begin_update_entity_erased(handle, entity_type)
+            .downcast::<T>()
+        {
+            Ok(entity) => entity,
+            Err(_) => entity_map::double_lease_panic("update", entity_type),
+        }
+    }
+
+    #[inline(never)]
+    fn end_update_entity(&mut self, entity_id: EntityId, entity: Box<dyn Any>) {
+        self.entities.end_lease_raw(entity_id, entity);
+        self.finish_update();
     }
 
     #[inline(never)]
@@ -2908,16 +2922,13 @@ impl AppContext for App {
         handle: &Entity<T>,
         update: impl FnOnce(&mut T, &mut Context<T>) -> R,
     ) -> R {
-        let mut update = Some(update);
-        let mut result = None;
-        self.update_entity_erased(handle, type_name::<T>(), &mut |entity, cx| {
-            let value = update.take().unwrap()(
-                entity.downcast_mut::<T>().unwrap(),
-                &mut Context::new_context(cx, handle.downgrade()),
-            );
-            result = Some(value);
-        });
-        result.unwrap()
+        let mut entity = self.begin_update_entity(handle);
+        let result = update(
+            &mut entity,
+            &mut Context::new_context(self, handle.downgrade()),
+        );
+        self.end_update_entity(handle.entity_id, entity);
+        result
     }
 
     fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
@@ -3180,5 +3191,105 @@ impl<'a, T> Drop for GpuiBorrow<'a, T> {
         self.app.notify(lease.id);
         self.app.entities.end_lease(lease);
         self.app.finish_update();
+    }
+}
+
+#[cfg(test)]
+mod update_entity_tests {
+    use super::*;
+    use crate::platform::headless::HeadlessPlatform;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct Counter(i32);
+
+    fn panic_message(payload: Box<dyn Any + Send>) -> String {
+        if let Some(msg) = payload.downcast_ref::<String>() {
+            msg.clone()
+        } else if let Some(msg) = payload.downcast_ref::<&str>() {
+            (*msg).to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn update_entity_returns_value_and_defers_nested_effect_flush() {
+        let app =
+            Application::with_platform(HeadlessPlatform::new(32, 24, 1.0)).run_embedded(|_| {});
+        let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+
+        app.update(|cx| {
+            let a = cx.new(|_| Counter(1));
+            let b = cx.new(|_| Counter(10));
+
+            let events_a = events.clone();
+            let _sub_a = cx.observe(&a, move |_, _| {
+                events_a.borrow_mut().push("a");
+            });
+            let events_b = events.clone();
+            let _sub_b = cx.observe(&b, move |_, _| {
+                events_b.borrow_mut().push("b");
+            });
+
+            let sum = cx.update_entity(&a, |counter_a, cx| {
+                counter_a.0 += 2;
+                cx.notify();
+                let nested = cx.update_entity(&b, |counter_b, cx| {
+                    counter_b.0 += 5;
+                    cx.notify();
+                    counter_b.0
+                });
+                events.borrow_mut().push("inner_done");
+                counter_a.0 + nested
+            });
+
+            assert_eq!(sum, 18);
+            assert_eq!(a.read(cx).0, 3);
+            assert_eq!(b.read(cx).0, 15);
+            assert_eq!(*events.borrow(), vec!["inner_done", "a", "b"]);
+        });
+    }
+
+    #[test]
+    fn update_entity_reentrant_access_panics_with_expected_message() {
+        for (op, is_update) in [("update", true), ("read", false)] {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let app = Application::with_platform(HeadlessPlatform::new(32, 24, 1.0))
+                    .run_embedded(|_| {});
+                app.update(|cx| {
+                    let entity = cx.new(|_| Counter(0));
+                    cx.update_entity(&entity, |_, cx| {
+                        if is_update {
+                            cx.update_entity(&entity, |c, _| c.0 += 1);
+                        } else {
+                            let _ = cx.read_entity(&entity, |c, _| c.0);
+                        }
+                    });
+                });
+            }));
+            let payload = result.expect_err("reentrant entity access must panic");
+            let msg = panic_message(payload);
+            let expected = format!(
+                "cannot {op} {} while it is already being updated",
+                type_name::<Counter>()
+            );
+            assert_eq!(msg, expected);
+        }
+    }
+
+    #[test]
+    fn update_entity_unwind_does_not_double_panic() {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let app =
+                Application::with_platform(HeadlessPlatform::new(32, 24, 1.0)).run_embedded(|_| {});
+            app.update(|cx| {
+                let entity = cx.new(|_| Counter(0));
+                cx.update_entity(&entity, |_, _| {
+                    panic!("update failed");
+                });
+            });
+        }));
+        let payload = result.expect_err("panic inside update_entity must unwind");
+        assert_eq!(panic_message(payload), "update failed");
     }
 }

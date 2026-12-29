@@ -183,14 +183,22 @@ impl EntityMap {
     }
 
     #[track_caller]
-    pub(super) fn lease_erased(&mut self, pointer: &AnyEntity, entity_type: &str) -> LeaseInner {
+    pub(super) fn lease_raw(&mut self, pointer: &AnyEntity, entity_type: &str) -> Box<dyn Any> {
         self.assert_valid_context(pointer);
         crate::fast::dependencies::note_update(self, pointer.entity_id);
-        let entity = Some(
-            self.lease_inner(pointer.entity_id)
-                .unwrap_or_else(|| double_lease_panic("update", entity_type)),
-        );
-        LeaseInner { entity }
+        self.lease_inner(pointer.entity_id)
+            .unwrap_or_else(|| double_lease_panic("update", entity_type))
+    }
+
+    pub(super) fn end_lease_raw(&mut self, entity_id: EntityId, entity: Box<dyn Any>) {
+        self.end_lease_inner(entity_id, entity);
+    }
+
+    #[track_caller]
+    pub(super) fn lease_erased(&mut self, pointer: &AnyEntity, entity_type: &str) -> LeaseInner {
+        LeaseInner {
+            entity: Some(self.lease_raw(pointer, entity_type)),
+        }
     }
 
     pub(super) fn end_lease_erased(&mut self, entity_id: EntityId, mut lease: LeaseInner) {
@@ -309,7 +317,7 @@ impl EntityMap {
 }
 
 #[track_caller]
-fn double_lease_panic(operation: &str, entity_type: &str) -> ! {
+pub(super) fn double_lease_panic(operation: &str, entity_type: &str) -> ! {
     panic!("cannot {operation} {entity_type} while it is already being updated")
 }
 
