@@ -65,10 +65,10 @@
     }
   },
   "skip": {
-    "total": 66,
+    "total": 63,
     "files": {
       "blocksuite/integration-test/src/__tests__/edgeless/turbo-renderer.spec.ts": 2,
-      "blocksuite/integration-test/src/__tests__/main/composition-range.spec.ts": 4,
+      "blocksuite/integration-test/src/__tests__/main/composition-range.spec.ts": 1,
       "packages/backend/server/src/__tests__/app/selfhost.e2e.ts": 1,
       "packages/backend/server/src/__tests__/copilot/copilot-provider.spec.ts": 1,
       "packages/backend/server/src/__tests__/doc/renderer.spec.ts": 1,
