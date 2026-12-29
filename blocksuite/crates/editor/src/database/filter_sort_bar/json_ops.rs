@@ -43,6 +43,8 @@ pub fn operators_for_column_type(col_type: &str) -> &'static [&'static str] {
             "notEqual",
             "greatThan",
             "lessThan",
+            "greatThanOrEqual",
+            "lessThanOrEqual",
             "isEmpty",
             "isNotEmpty",
         ],
@@ -82,7 +84,7 @@ pub fn default_operator_for_column_type(col_type: &str) -> &'static str {
 pub fn filter_op_takes_no_arg(func: &str) -> bool {
     matches!(
         func,
-        "isEmpty" | "isNotEmpty" | "isChecked" | "isNotChecked" | "isUnchecked"
+        "isEmpty" | "isNotEmpty" | "isChecked" | "isNotChecked" | "isUnchecked" | "true" | "false"
     )
 }
 
@@ -96,9 +98,8 @@ pub fn filter_op_label(func: &str, locale: Locale) -> &'static str {
         "lessThanOrEqual" => return "≤",
         "isNot" => Key::EditorDatabaseFilterOpIsNot,
         "contains" => Key::EditorDatabaseFilterOpContains,
-        "doesNotContain" | "doesNoContains" | "doesNotContainOneOf" => {
-            Key::EditorDatabaseFilterOpDoesNotContain
-        }
+        "doesNotContain" | "doesNoContains" => Key::EditorDatabaseFilterOpDoesNotContain,
+        "doesNotContainOneOf" => Key::EditorDatabaseFilterOpDoesNotContainOneOf,
         "startsWith" => Key::EditorDatabaseFilterOpStartsWith,
         "endsWith" => Key::EditorDatabaseFilterOpEndsWith,
         "before" => Key::EditorDatabaseFilterOpBefore,
@@ -109,7 +110,7 @@ pub fn filter_op_label(func: &str, locale: Locale) -> &'static str {
         "containsAll" => Key::EditorDatabaseFilterOpContainsAll,
         "doesNotContainAll" => Key::EditorDatabaseFilterOpDoesNotContainAll,
         "isChecked" | "true" => Key::EditorDatabaseFilterOpIsChecked,
-        "isNotChecked" | "isUnchecked" | "false" => Key::EditorDatabaseFilterOpIsNotChecked,
+        "isNotChecked" | "isUnchecked" | "false" => Key::EditorDatabaseFilterOpIsUnchecked,
         "isEmpty" => Key::EditorDatabaseFilterOpIsEmpty,
         "isNotEmpty" => Key::EditorDatabaseFilterOpIsNotEmpty,
         _ => Key::EditorDatabaseFilterOpIs,
@@ -127,6 +128,8 @@ pub fn normalize_operator_for_column_type(col_type: &str, func: &str, raw_value:
         "number" | "progress" => match func {
             "is" => "equal",
             "isNot" => "notEqual",
+            "greaterThan" => "greatThan",
+            "greaterThanOrEqual" => "greatThanOrEqual",
             _ => default_operator_for_column_type(col_type),
         },
         "checkbox" => match func {
@@ -142,8 +145,8 @@ pub fn normalize_operator_for_column_type(col_type: &str, func: &str, raw_value:
             }
         },
         "date" | "created-time" => match func {
-            "lessThan" => "before",
-            "greatThan" | "greaterThan" => "after",
+            "lessThan" | "lessThanOrEqual" => "before",
+            "greatThan" | "greaterThan" | "greatThanOrEqual" | "greaterThanOrEqual" => "after",
             _ => default_operator_for_column_type(col_type),
         },
         "select" => match func {
@@ -762,7 +765,12 @@ mod tests {
             ("multi-select", multi_ops),
         ];
         for (col_type, allowed_ws) in js_allowed {
-            let allowed: Vec<&str> = allowed_ws.split_whitespace().collect();
+            let expected: Vec<&str> = allowed_ws.split_whitespace().collect();
+            assert_eq!(
+                operators_for_column_type(col_type),
+                expected.as_slice(),
+                "col_type={col_type} operator table must match locked ordered set (including JS 0.27.5 number/progress 8-op order)"
+            );
             let probe_cols = vec![DatabaseColumn {
                 id: "c-probe".into(),
                 column_type: (*col_type).into(),
@@ -780,11 +788,49 @@ mod tests {
                     &|_| 0,
                 );
                 let emitted = cond["function"].as_str().unwrap();
-                assert!(
-                    allowed.contains(&emitted),
-                    "col_type={col_type} op={op_id} emitted {emitted:?} outside {allowed:?}"
+                assert_eq!(
+                    emitted, *op_id,
+                    "col_type={col_type} op={op_id} must round-trip without rewriting"
                 );
             }
+        }
+
+        // Legacy numeric aliases normalize to canonical 0.27.5 wire names without falling back to "equal".
+        for (col_type, input, expected) in [
+            ("number", "greatThanOrEqual", "greatThanOrEqual"),
+            ("number", "lessThanOrEqual", "lessThanOrEqual"),
+            ("number", "greaterThan", "greatThan"),
+            ("number", "greaterThanOrEqual", "greatThanOrEqual"),
+            ("progress", "greatThanOrEqual", "greatThanOrEqual"),
+            ("progress", "lessThanOrEqual", "lessThanOrEqual"),
+        ] {
+            assert_eq!(
+                normalize_operator_for_column_type(col_type, input, "10"),
+                expected
+            );
+        }
+
+        // Operator labels use Sentence case with distinct multi-select labels and
+        // grammatical English (correcting the three JS typos "Does no contains" /
+        // "Does not contains ...").
+        for (op, expected) in [
+            ("equal", "="),
+            ("notEqual", "≠"),
+            ("greatThan", ">"),
+            ("lessThan", "<"),
+            ("greatThanOrEqual", "≥"),
+            ("lessThanOrEqual", "≤"),
+            ("isChecked", "Is checked"),
+            ("isUnchecked", "Is unchecked"),
+            ("doesNoContains", "Does not contain"),
+            ("doesNotContainOneOf", "Does not contain one of"),
+            ("doesNotContainAll", "Does not contain all"),
+            ("containsOneOf", "Contains one of"),
+            ("containsAll", "Contains all"),
+            ("isEmpty", "Is empty"),
+            ("isNotEmpty", "Is not empty"),
+        ] {
+            assert_eq!(filter_op_label(op, Locale::En), expected, "op={op}");
         }
 
         let date_cond = rule_to_condition_json(

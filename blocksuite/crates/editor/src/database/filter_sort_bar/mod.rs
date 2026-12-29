@@ -421,7 +421,7 @@ fn render_filter_draft_body(
     py += 22.0;
 
     // Row 1: [Column v] [Operator v]
-    let col_rect = FlowRect::new(panel_rect.x + 10.0, py, 138.0, 26.0);
+    let col_rect = FlowRect::new(panel_rect.x + 10.0, py, 120.0, 26.0);
     prims.push(DatabasePrim::Quad {
         rect: col_rect,
         fill: Some(ctx.palette.background_secondary),
@@ -459,7 +459,7 @@ fn render_filter_draft_body(
         scrolls_x: false,
     });
 
-    let op_rect = FlowRect::new(col_rect.right() + 6.0, py, 146.0, 26.0);
+    let op_rect = FlowRect::new(col_rect.right() + 6.0, py, 164.0, 26.0);
     prims.push(DatabasePrim::Quad {
         rect: op_rect,
         fill: Some(ctx.palette.background_secondary),

@@ -92,6 +92,8 @@ mod tests_view_controls_board;
 #[cfg(test)]
 mod tests_view_controls_calc;
 #[cfg(test)]
+mod tests_view_controls_filter_ops;
+#[cfg(test)]
 mod tests_view_controls_parity;
 #[cfg(test)]
 mod tests_view_creation_parity;
