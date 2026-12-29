@@ -6,8 +6,8 @@ use blocksuite_playground_doc::read::{
 };
 
 use crate::database::{
-    format_database_created_time, format_database_date, format_database_number,
-    format_database_progress, resolve_rich_text_plain, resolve_tag_color,
+    format_database_created_time, format_database_date, format_database_progress,
+    format_number_cell, resolve_rich_text_plain, resolve_tag_color,
 };
 
 pub(super) struct FieldEntry {
@@ -132,19 +132,7 @@ pub(super) fn format_field_entry(
         }
         ("number", Some(v)) => v
             .as_f64()
-            .map(|n| {
-                let fmt = col
-                    .data
-                    .get("format")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("number");
-                let dec = col
-                    .data
-                    .get("decimal")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|d| d as usize);
-                format_database_number(n, fmt, dec)
-            })
+            .map(|n| format_number_cell(n, &col.data))
             .unwrap_or_else(|| {
                 is_empty = true;
                 "-".to_string()
@@ -279,4 +267,266 @@ pub(super) fn partition_view_columns<'a>(
         visible.push(col);
     }
     (visible, hidden)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_editor::block_flow::FlowRect;
+    use blocksuite_editor::database::{
+        ColumnAction, ColumnMenuState, DatabaseAuthoringHit, DatabaseAuthoringHitKind,
+        DatabaseFlowState, NumberFormat, handle_authoring_hit,
+    };
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{
+            BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
+            ParagraphType,
+        },
+        session::PageDocSession,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::PlaygroundTheme;
+
+    fn sample_entry(col_data: serde_json::Value, cell: Option<DatabaseCellValue>) -> FieldEntry {
+        let col = DatabaseColumn {
+            id: "col-num".into(),
+            column_type: "number".into(),
+            name: "Budget".into(),
+            data: col_data,
+        };
+        let row = DatabaseRow {
+            row_id: "r1".into(),
+            title: RichText::default(),
+            created_at: None,
+        };
+        let mut cells = BTreeMap::new();
+        if let Some(value) = cell {
+            cells.insert(("r1".into(), "col-num".into()), value);
+        }
+        let data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![col.clone()],
+            rows: vec![row.clone()],
+            cells,
+            views: Vec::new(),
+        };
+        format_field_entry(
+            &col,
+            &row,
+            &data,
+            PlaygroundTheme::Light,
+            &|_| 0,
+            &BTreeMap::new(),
+            Locale::En,
+        )
+    }
+
+    #[test]
+    fn number_fields_match_format_number_cell_for_default_explicit_and_undo_decimals() {
+        // Missing `decimal` must match `format_number_cell` across all 9 formats (default 0).
+        for (fmt, _, _) in NumberFormat::ALL {
+            for value in [1200.0_f64, 1200.25_f64] {
+                let col_data = json!({ "format": fmt.wire() });
+                let entry = sample_entry(col_data.clone(), Some(DatabaseCellValue::Number(value)));
+                assert!(!entry.is_empty);
+                assert_eq!(
+                    entry.value,
+                    format_number_cell(value, &col_data),
+                    "missing decimal mismatch for {} ({value})",
+                    fmt.wire()
+                );
+            }
+        }
+        assert_eq!(
+            sample_entry(
+                json!({ "format": "currencyUSD" }),
+                Some(DatabaseCellValue::Number(1200.0))
+            )
+            .value,
+            "\u{2066}$1,200\u{2069}"
+        );
+        assert_eq!(
+            sample_entry(
+                json!({ "format": "number" }),
+                Some(DatabaseCellValue::Number(1200.25))
+            )
+            .value,
+            "\u{2066}1200\u{2069}"
+        );
+
+        // Explicit decimal 0, 1, 2 must match `format_number_cell`.
+        for dec in [0_u64, 1, 2] {
+            for fmt in ["currencyUSD", "number", "percent"] {
+                let col_data = json!({ "format": fmt, "decimal": dec });
+                for value in [1200.0_f64, 1200.25_f64] {
+                    let entry =
+                        sample_entry(col_data.clone(), Some(DatabaseCellValue::Number(value)));
+                    assert_eq!(entry.value, format_number_cell(value, &col_data));
+                }
+            }
+        }
+
+        // Empty / Null cell keeps the `-` empty placeholder.
+        let empty = sample_entry(
+            json!({ "format": "currencyUSD" }),
+            Some(DatabaseCellValue::Null),
+        );
+        assert!(empty.is_empty);
+        assert_eq!(empty.value, "-");
+
+        // End-to-end CRDT Undo returning `decimal` to absent keeps record sheet == table cell.
+        let mut session = PageDocSession::new("doc-record-num-undo", 71).expect("session");
+        session
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Record Sheet Number Undo".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        session
+            .add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+        session
+            .add_block(
+                "db",
+                BlockSpec::Database(DatabaseSpec {
+                    title: "DB".into(),
+                    columns: vec![
+                        DatabaseColumnSpec {
+                            id: "title".into(),
+                            column_type: "title".into(),
+                            name: "Task".into(),
+                            data: json!({}),
+                        },
+                        DatabaseColumnSpec {
+                            id: "col-budget".into(),
+                            column_type: "number".into(),
+                            name: "Budget".into(),
+                            data: json!({ "format": "currencyUSD" }),
+                        },
+                    ],
+                    views: vec![DatabaseViewSpec {
+                        id: "v1".into(),
+                        name: "Table".into(),
+                        mode: "table".into(),
+                        raw: json!({}),
+                    }],
+                    cells: BTreeMap::from([(
+                        "r1".into(),
+                        BTreeMap::from([(
+                            "col-budget".into(),
+                            DatabaseCellSpec::Json(json!(1200.25)),
+                        )]),
+                    )]),
+                }),
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+        session
+            .add_block(
+                "r1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Row 1".into(),
+                },
+                Some("db"),
+                None,
+                4,
+            )
+            .unwrap();
+
+        let read_entry = |session: &PageDocSession| {
+            let snap = session
+                .read_verified_page_snapshot()
+                .expect("snapshot")
+                .into_snapshot();
+            let root = snap.root.expect("root");
+            let db_node = root.walk().find(|n| n.id == "db").expect("db block");
+            let BlockContent::Database(db) = &db_node.content else {
+                panic!("expected database");
+            };
+            let col = db
+                .columns
+                .iter()
+                .find(|c| c.id == "col-budget")
+                .expect("budget column");
+            let row = db.rows.iter().find(|r| r.row_id == "r1").expect("row 1");
+            let entry = format_field_entry(
+                col,
+                row,
+                db,
+                PlaygroundTheme::Light,
+                &|_| 0,
+                &BTreeMap::new(),
+                Locale::En,
+            );
+            (
+                entry.value,
+                format_number_cell(1200.25, &col.data),
+                col.data.clone(),
+            )
+        };
+
+        let (before_sheet, before_cell, before_data) = read_entry(&session);
+        assert!(before_data.get("decimal").is_none());
+        assert_eq!(before_sheet, before_cell);
+        assert_eq!(before_sheet, "\u{2066}$1,200\u{2069}");
+
+        let mut flow = DatabaseFlowState::default();
+        flow.authoring_mut("db").column_menu = Some(ColumnMenuState {
+            column_id: "col-budget".into(),
+            rename_draft: String::new(),
+            type_submenu_open: false,
+        });
+        let hit = DatabaseAuthoringHit {
+            rect: FlowRect::default(),
+            kind: DatabaseAuthoringHitKind::ColumnAction(ColumnAction::AdjustNumberDecimals {
+                delta: 1,
+            }),
+            scrolls_x: false,
+        };
+        let snap = session
+            .read_verified_page_snapshot()
+            .expect("snapshot")
+            .into_snapshot();
+        let BlockContent::Database(db_before) = &snap
+            .root
+            .as_ref()
+            .expect("root")
+            .walk()
+            .find(|n| n.id == "db")
+            .expect("db block")
+            .content
+        else {
+            panic!("expected database");
+        };
+        let res = handle_authoring_hit(&mut session, &mut flow, "db", db_before, &hit, &|_| 0, 10)
+            .unwrap();
+        assert!(res.doc_mutated);
+        let (edited_sheet, edited_cell, _) = read_entry(&session);
+        assert_eq!(edited_sheet, edited_cell);
+        assert_eq!(edited_sheet, "\u{2066}$1,200.2\u{2069}");
+
+        session.undo().unwrap().expect("undo decimal change");
+        let (undone_sheet, undone_cell, undone_data) = read_entry(&session);
+        assert!(undone_data.get("decimal").is_none());
+        assert_eq!(undone_sheet, undone_cell);
+        assert_eq!(undone_sheet, "\u{2066}$1,200\u{2069}");
+    }
 }
