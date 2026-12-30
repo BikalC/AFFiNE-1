@@ -4,7 +4,7 @@ The official image `ghcr.io/toeverything/affine` never contains changes made in 
 
 ## Before the first run
 
-GitHub turns Actions off in a new fork. Open the **Actions** tab and enable workflows. That also enables upstream's workflows:
+Actions must be enabled in the fork (the **Actions** tab says so if it is not). Upstream's workflows are then active too:
 
 | Workflow                                       | Starts by itself on             | In a fork                                                                  |
 | ---------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------- |
@@ -53,7 +53,7 @@ cp -a data data.backup && cp -a config config.backup
 AFFINE_IMAGE=ghcr.io/bikalc/affine-1:fork
 ```
 
-If your compose file is an older copy, first change **both** `image: ghcr.io/toeverything/affine:…` lines (`affine` and `affine_migration`) to:
+If you use another compose file, such as an older copy, first change **every** `image: ghcr.io/toeverything/affine:…` line in it to:
 
 ```yaml
 image: ${AFFINE_IMAGE:-ghcr.io/toeverything/affine:stable}
