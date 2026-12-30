@@ -1,0 +1,67 @@
+# Private self-hosting setup, based on the official 0.27.5 release compose file.
+# See README.md for setup, moving an existing install, and exposing it on a network.
+name: affine
+
+x-affine: &affine
+  # Pinned on purpose. Back up data/ and config/ before changing it.
+  image: ghcr.io/toeverything/affine:0.27.5
+  volumes:
+    - ./data/storage:/root/.affine/storage
+    - ./config:/root/.affine/config
+  environment:
+    REDIS_SERVER_HOST: redis
+    DATABASE_URL: postgresql://affine:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env, see README.md}@postgres:5432/affine
+    DEPLOYMENT_TYPE: selfhosted
+
+services:
+  affine:
+    <<: *affine
+    container_name: affine_server
+    ports:
+      # Only this machine can connect unless AFFINE_BIND is changed in .env.
+      - '${AFFINE_BIND:-127.0.0.1}:${AFFINE_PORT:-3010}:3010'
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      affine_migration:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  affine_migration:
+    <<: *affine
+    container_name: affine_migration_job
+    command: ['sh', '-c', 'node ./scripts/self-host-predeploy.js']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:8
+    container_name: affine_redis
+    healthcheck:
+      test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: affine_postgres
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: affine
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env, see README.md}
+      POSTGRES_DB: affine
+      POSTGRES_INITDB_ARGS: '--data-checksums'
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'affine', '-d', 'affine']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
