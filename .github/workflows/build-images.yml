@@ -11,6 +11,21 @@ name: Build Server Candidates
       git-short-hash:
         type: string
         required: true
+      image-name:
+        description: Image repository to push to, lowercase and without a tag
+        type: string
+        default: ghcr.io/toeverything/affine
+      image-tags:
+        description: Newline-separated full image references (defaults to a candidate tag)
+        type: string
+        default: ''
+      platforms:
+        type: string
+        default: linux/amd64,linux/arm64,linux/arm/v7
+      native-image:
+        description: Take server-native from this published image instead of compiling it
+        type: string
+        default: ''
     outputs:
       image:
         description: Immutable candidate image
@@ -106,6 +121,7 @@ jobs:
           if-no-files-found: error
   build-server-native:
     name: Build Server native - ${{ matrix.targets.name }}
+    if: ${{ inputs.native-image == '' }}
     runs-on: ubuntu-22.04
     environment: ${{ inputs.build-type }}
     strategy:
@@ -159,11 +175,36 @@ jobs:
           name: server-native-${{ matrix.targets.file }}
           path: ./packages/backend/native/${{ matrix.targets.file }}
           if-no-files-found: error
+  reuse-server-native:
+    name: Reuse Server native
+    if: ${{ inputs.native-image != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Copy server-native out of the published image
+        env:
+          NATIVE_IMAGE: ${{ inputs.native-image }}
+        run: ./scripts/extract-server-native.sh "$NATIVE_IMAGE" ./packages/backend/native
+      - name: Check that server-native matches this source
+        run: node ./scripts/check-server-native.mjs
+      - name: Upload server-native
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: server-native-reused
+          path: ./packages/backend/native/server-native.*.node
+          if-no-files-found: error
   build-server:
     name: Build Server
+    # One of the two server-native jobs is always skipped.
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     needs:
       - build-server-native
+      - reuse-server-native
     steps:
       - uses: actions/checkout@v7
       - name: Setup Version
@@ -194,6 +235,7 @@ jobs:
           if-no-files-found: error
   build-images:
     name: Build Images
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     needs:
       - build-server
@@ -258,10 +300,10 @@ jobs:
           context: .
           push: true
           pull: true
-          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          platforms: ${{ inputs.platforms }}
           provenance: true
           file: .github/deployment/node/Dockerfile
-          tags: ghcr.io/toeverything/affine:candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          tags: ${{ inputs.image-tags || format('{0}:candidate-{1}-{2}', inputs.image-name, github.run_id, github.run_attempt) }}
         id: image
     outputs:
-      image: ghcr.io/toeverything/affine@${{ steps.image.outputs.digest }}
+      image: ${{ inputs.image-name }}@${{ steps.image.outputs.digest }}

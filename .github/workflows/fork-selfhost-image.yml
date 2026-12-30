@@ -1,0 +1,90 @@
+name: Fork Self-host Image
+
+# Builds a self-host image from this repository's own code and publishes it to
+# ghcr.io under the repository's own name. See docs/fork-selfhost-image.md.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish, next to an immutable <version>-<commit> tag'
+        required: true
+        default: fork
+        type: string
+      native-image:
+        description: 'Official image to take the Rust server module from (empty: compile it; see the docs first)'
+        required: false
+        default: ghcr.io/toeverything/affine:canary
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
+      image: ${{ steps.meta.outputs.image }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve image name and tags
+        id: meta
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::'$TAG' is not a valid image tag"
+            exit 1
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="$(jq -r .version package.json)"
+          sha="${GITHUB_SHA:0:9}"
+          {
+            echo "version=$version"
+            echo "sha=$sha"
+            echo "image=$image"
+            echo "tags<<EOF"
+            echo "$image:$TAG"
+            echo "$image:$version-$sha"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-images.yml
+    with:
+      build-type: stable
+      app-version: ${{ needs.prepare.outputs.version }}
+      git-short-hash: ${{ needs.prepare.outputs.sha }}
+      image-name: ${{ needs.prepare.outputs.image }}
+      image-tags: ${{ needs.prepare.outputs.tags }}
+      platforms: linux/amd64,linux/arm64
+      native-image: ${{ inputs.native-image }}
+
+  summary:
+    needs: [prepare, image]
+    # The skipped server-native job must not skip this one.
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write summary
+        env:
+          TAGS: ${{ needs.prepare.outputs.tags }}
+          DIGEST: ${{ needs.image.outputs.image }}
+        run: |
+          {
+            echo "### Published"
+            echo '```'
+            echo "$TAGS"
+            echo "$DIGEST"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
